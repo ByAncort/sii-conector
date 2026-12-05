@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from datetime import UTC, date, datetime
+from datetime import date
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,6 +22,7 @@ from ..config import settings
 from ..errors import ErrorValidacionSii, SolicitudInvalida
 from ..models import Canal, Dte, Empresa, Envio, EstadoDte, EstadoEnvio, EstadoFolio, Folio, nuevo_id
 from ..secretos import certificado_de
+from ..tiempo import ahora_local
 from .emision import empresa_por_rut, sha256_hex
 from .sobres import despachar
 
@@ -179,7 +180,7 @@ def _serializable(resumenes: list[dict]) -> list[dict]:
 
 def rvd_pendiente_de_hoy(session: Session, emp: Empresa, hoy: date | None = None) -> bool:
     """True si la empresa emitio boletas hoy y aun no hay RVD enviado."""
-    hoy = hoy or datetime.now(UTC).date()
+    hoy = hoy or ahora_local().date()
     hubo_boletas = session.scalar(
         select(Dte.id).where(
             Dte.empresa_id == emp.id,
