@@ -14,12 +14,17 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      default:
+        # Nombre unico: si el conector se une a la red del ERP (docker-compose.erp.yml), "db"
+        # tambien resolveria a la base del ERP.
+        aliases: [sii-db]
 
   api:
     build: .
     environment: &entorno
       SII_AMBIENTE: ${SII_AMBIENTE:-certificacion}
-      SII_DATABASE_URL: postgresql+psycopg://sii:${POSTGRES_PASSWORD:-cambiar}@db:5432/sii
+      SII_DATABASE_URL: postgresql+psycopg://sii:${POSTGRES_PASSWORD:-cambiar}@sii-db:5432/sii
       SII_SECRET_KEY: ${SII_SECRET_KEY:?defina SII_SECRET_KEY (sii-conector genkey)}
       SII_ADMIN_KEY: ${SII_ADMIN_KEY:?defina la clave de administracion}
       SII_ENVIO_HABILITADO: ${SII_ENVIO_HABILITADO:-false}
@@ -29,7 +34,9 @@ services:
       # Los certificados .pfx se montan de solo lectura desde el host o un secret.
       - ./data/certs:/app/data/certs:ro
     ports:
-      - "8000:8000"
+      # Solo en el servidor (curl localhost:8000/health). Docker se salta el firewall del host, asi
+      # que publicarlo en 0.0.0.0 dejaria el conector abierto a internet.
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy
