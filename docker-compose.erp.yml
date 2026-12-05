@@ -1,0 +1,26 @@
+# Une el conector a la red del compose del ERP para que se hablen por nombre, sin pasar por
+# puertos publicados ni por internet:
+#   ERP -> conector:  http://sii-conector:8000   (SII_CONECTOR_URL en el .env del ERP)
+#   conector -> ERP:  http://backend:9000        (SII_CONECTOR_WEBHOOK_BASE_URL en el .env del ERP)
+#
+# Se activa en el .env del conector:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.erp.yml
+#   ERP_DOCKER_NETWORK=<red del ERP; `docker network ls`, p. ej. erp_modular_default>
+# El ERP tiene que estar arriba antes: la red es suya y aqui solo se usa.
+services:
+  api:
+    networks:
+      default:
+      erp:
+        aliases: [sii-conector]
+
+  worker:
+    # El worker es el que entrega los avisos (webhooks) al ERP.
+    networks:
+      default:
+      erp:
+
+networks:
+  erp:
+    external: true
+    name: ${ERP_DOCKER_NETWORK:?defina ERP_DOCKER_NETWORK con la red del ERP (docker network ls)}

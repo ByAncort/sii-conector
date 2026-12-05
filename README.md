@@ -231,7 +231,21 @@ no se enteran de nada**: cada empresa tiene su propio ambiente.
 docker compose up --build
 ```
 
-Levanta PostgreSQL, la API y el worker desde la misma imagen.
+Levanta PostgreSQL, la API y el worker desde la misma imagen. La API queda solo en
+`127.0.0.1:8000` del servidor.
+
+**Junto al ERP en el mismo servidor.** El backend del ERP corre en su propio compose, así que para
+él `localhost` es su contenedor. `docker-compose.erp.yml` une la API y el worker a la red del ERP;
+se activa en el `.env` del conector (en Linux el separador es `:`):
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.erp.yml
+# Red del ERP: ver `docker network ls`
+ERP_DOCKER_NETWORK=erp_modular_default
+```
+
+y en el `.env` del ERP: `SII_CONECTOR_URL=http://sii-conector:8000` y
+`SII_CONECTOR_WEBHOOK_BASE_URL=http://backend:9000`. El ERP tiene que estar arriba primero.
 
 ---
 
