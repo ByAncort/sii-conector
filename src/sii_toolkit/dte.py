@@ -1,0 +1,335 @@
+"""Construcción de DTE (facturas, notas, guías) y boletas, más el sobre de envío.
+
+Uso típico (ver ejemplos/):
+
+    doc = {
+      "TipoDTE": 33, "Folio": 1, "FchEmis": "2026-09-14",
+      "Emisor":   {"RUTEmisor": "76000000-0", "RznSoc": "Mi Empresa SpA", "GiroEmis": "Software",
+                   "Acteco": 620200, "DirOrigen": "Av. Siempre Viva 123", "CmnaOrigen": "Santiago",
+                   "CiudadOrigen": "Santiago"},
+      "Receptor": {"RUTRecep": "66666666-6", "RznSocRecep": "Cliente Ltda", "GiroRecep": "Comercio",
+                   "DirRecep": "Calle 1", "CmnaRecep": "Providencia", "CiudadRecep": "Santiago"},
+      "Detalle":  [{"NmbItem": "Servicio de desarrollo", "QtyItem": 1, "PrcItem": 100000}],
+      "Referencia": [ {"TpoDocRef": "SET", "FolioRef": "1", "FchRef": "2026-09-14", "RazonRef": "CASO 1234-1"} ],
+    }
+    dte_el = construir_dte(doc, caf, cert)              # <DTE> firmado (con TED)
+    envio  = construir_envio_dte([dte_el], caratula, cert)
+    xml    = serializar(envio)                          # bytes ISO-8859-1 listos para subir
+
+Sólo cubre los campos más usados; para casos especiales (exportación, liquidación, impuestos
+adicionales, transporte) agregue los tags respetando el ORDEN del XSD (ver notas del vault).
+"""
+from __future__ import annotations
+
+import copy
+from collections.abc import Iterable
+from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from lxml import etree
+
+from .certificado import Certificado
+from .config import SIIDTE_NS, XSI_NS
+from .firma import firmar_por_id
+from .ted import CAF, generar_ted
+
+NS = f"{{{SIIDTE_NS}}}"
+ENCODING = "ISO-8859-1"
+TASA_IVA = Decimal("19")
+
+# Orden de los elementos según los XSD oficiales (DTE_v10.xsd / EnvioBOLETA_v11.xsd).
+ORDEN_IDDOC = ["TipoDTE", "Folio", "FchEmis", "IndNoRebaja", "TipoDespacho", "IndTraslado", "TpoImpresion",
+               "IndServicio", "MntBruto", "TpoTranCompra", "TpoTranVenta", "FmaPago", "FmaPagExp", "FchCancel",
+               "MntCancel", "SaldoInsol", "MntPagos", "PeriodoDesde", "PeriodoHasta", "MedioPago", "TpoCtaPago",
+               "NumCtaPago", "BcoPago", "TermPagoCdg", "TermPagoGlosa", "TermPagoDias", "FchVenc", "TipoFactEsp"]
+ORDEN_IDDOC_BOLETA = ["TipoDTE", "Folio", "FchEmis", "IndServicio", "IndMntNeto", "PeriodoDesde", "PeriodoHasta",
+                      "FchVenc", "MedioPago"]
+ORDEN_EMISOR = ["RUTEmisor", "RznSoc", "GiroEmis", "Telefono", "CorreoEmisor", "Acteco", "GuiaExport", "Sucursal",
+                "CdgSIISucur", "DirOrigen", "CmnaOrigen", "CiudadOrigen", "CdgVendedor", "IdAdicEmisor",
+                "RUTProveedor", "RznSocProveedor"]
+ORDEN_EMISOR_BOLETA = ["RUTEmisor", "RznSocEmisor", "GiroEmisor", "CdgSIISucur", "DirOrigen", "CmnaOrigen",
+                       "CiudadOrigen"]
+ORDEN_RECEPTOR = ["RUTRecep", "CdgIntRecep", "RznSocRecep", "Extranjero", "GiroRecep", "Contacto", "CorreoRecep",
+                  "DirRecep", "CmnaRecep", "CiudadRecep", "DirPostal", "CmnaPostal", "CiudadPostal"]
+ORDEN_RECEPTOR_BOLETA = ["RUTRecep", "CdgIntRecep", "RznSocRecep", "Contacto", "CorreoRecep", "TelefonoRecep",
+                         "DirRecep", "CmnaRecep", "CiudadRecep", "DirPostal", "CmnaPostal", "CiudadPostal"]
+ORDEN_TOTALES = ["MntNeto", "MntExe", "MntBase", "MntMargenCom", "TasaIVA", "IVA", "IVAProp", "IVATerc",
+                 "ImptoReten", "IVANoRet", "CredEC", "GrntDep", "Comisiones", "MntTotal", "MontoNF",
+                 "MontoPeriodo", "SaldoAnterior", "VlrPagar"]
+ORDEN_TOTALES_BOLETA = ["MntNeto", "MntExe", "IVA", "MntTotal", "MontoNF", "TotalPeriodo", "SaldoAnterior",
+                        "VlrPagar"]
+ORDEN_DETALLE = ["NroLinDet", "CdgItem", "IndExe", "Retenedor", "NmbItem", "DscItem", "QtyRef", "UnmdRef", "PrcRef",
+                 "QtyItem", "Subcantidad", "FchElabor", "FchVencim", "UnmdItem", "PrcItem", "OtrMnda",
+                 "DescuentoPct", "DescuentoMonto", "SubDscto", "RecargoPct", "RecargoMonto", "SubRecargo",
+                 "CodImpAdic", "MontoItem"]
+ORDEN_DETALLE_BOLETA = ["NroLinDet", "CdgItem", "IndExe", "ItemEspectaculo", "RUTMandante", "NmbItem", "InfoTicket",
+                        "DscItem", "QtyItem", "UnmdItem", "PrcItem", "DescuentoPct", "DescuentoMonto",
+                        "RecargoPct", "RecargoMonto", "MontoItem"]
+ORDEN_DSCRCG = ["NroLinDR", "TpoMov", "GlosaDR", "TpoValor", "ValorDR", "ValorDROtrMnda", "IndExeDR"]
+ORDEN_REFERENCIA = ["NroLinRef", "TpoDocRef", "IndGlobal", "FolioRef", "RUTOtr", "FchRef", "CodRef", "RazonRef"]
+ORDEN_REFERENCIA_BOLETA = ["NroLinRef", "TpoDocRef", "FolioRef", "CodRef", "RazonRef", "CodVndor", "CodCaja"]
+
+TIPOS_BOLETA = {39, 41}
+TIPOS_EXENTOS = {34, 41}
+
+
+# ------------------------------------------------------------------ helpers
+def _sub(parent: etree._Element, tag: str, text: Any = None) -> etree._Element:
+    el = etree.SubElement(parent, NS + tag)
+    if text is not None:
+        el.text = str(text)
+    return el
+
+
+def _emit_ordenado(parent: etree._Element, datos: dict, orden: list[str]) -> None:
+    """Agrega los hijos presentes en `datos` respetando el orden del XSD (listas => repetición)."""
+    for tag in orden:
+        if tag not in datos or datos[tag] is None:
+            continue
+        val = datos[tag]
+        vals = val if isinstance(val, (list, tuple)) else [val]
+        for v in vals:
+            if isinstance(v, dict):
+                el = _sub(parent, tag)
+                for k, x in v.items():
+                    _sub(el, k, x)
+            else:
+                _sub(parent, tag, v)
+    extra = set(datos) - set(orden)
+    if extra:
+        raise ValueError(f"Tags no soportados/desconocidos en {parent.tag.split('}')[1]}: {sorted(extra)}")
+
+
+def _round(d: Decimal) -> int:
+    return int(d.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def calcular_totales(detalle: list[dict], tipo_dte: int, tasa_iva: Decimal = TASA_IVA,
+                     dsc_rcg_global: list[dict] | None = None) -> dict:
+    """Calcula MntNeto / MntExe / IVA / MntTotal a partir del detalle (montos enteros en CLP).
+
+    - Ítems con IndExe=1 suman a MntExe.
+    - Documentos exentos (34, 41): todo a MntExe, sin IVA.
+    - Boletas (39): los precios son con IVA incluido -> MntTotal = suma; MntNeto/IVA se derivan
+      (el SII exige informar IVA en boletas afectas, Res. 74/2020).
+    - Descuentos/recargos globales (TpoMov D/R, TpoValor % o $) se aplican sobre el neto (o exento si IndExeDR=1).
+    """
+    neto = Decimal(0)
+    exento = Decimal(0)
+    for it in detalle:
+        monto = Decimal(str(it["MontoItem"]))
+        if tipo_dte in TIPOS_EXENTOS or str(it.get("IndExe", "")) == "1":
+            exento += monto
+        else:
+            neto += monto
+    for dr in dsc_rcg_global or []:
+        signo = -1 if dr["TpoMov"] == "D" else 1
+        base = exento if str(dr.get("IndExeDR", "")) == "1" else neto
+        valor = Decimal(str(dr["ValorDR"]))
+        delta = base * valor / 100 if dr["TpoValor"] == "%" else valor
+        if str(dr.get("IndExeDR", "")) == "1":
+            exento += signo * delta
+        else:
+            neto += signo * delta
+    if tipo_dte == 39:
+        # Boleta afecta: precios brutos. Neto = total / 1.19 (redondeado), IVA = total - neto.
+        total = _round(neto) + _round(exento)
+        neto_i = _round(Decimal(_round(neto)) / (1 + tasa_iva / 100))
+        iva_i = _round(neto) - neto_i
+        tot = {"MntTotal": total}
+        if neto_i:
+            tot.update({"MntNeto": neto_i, "IVA": iva_i})
+        if exento:
+            tot["MntExe"] = _round(exento)
+        return tot
+    tot: dict[str, Any] = {}
+    if neto:
+        tot["MntNeto"] = _round(neto)
+        tot["TasaIVA"] = str(tasa_iva)
+        tot["IVA"] = _round(Decimal(_round(neto)) * tasa_iva / 100)
+    if exento:
+        tot["MntExe"] = _round(exento)
+    tot["MntTotal"] = tot.get("MntNeto", 0) + tot.get("IVA", 0) + tot.get("MntExe", 0)
+    # Orden final según XSD
+    return {k: tot[k] for k in ORDEN_TOTALES if k in tot}
+
+
+def _completar_detalle(detalle: list[dict]) -> list[dict]:
+    out = []
+    for i, it in enumerate(detalle, start=1):
+        d = dict(it)
+        d.setdefault("NroLinDet", i)
+        if "MontoItem" not in d:
+            qty = Decimal(str(d.get("QtyItem", 1)))
+            prc = Decimal(str(d["PrcItem"]))
+            monto = qty * prc
+            if d.get("DescuentoPct"):
+                monto -= monto * Decimal(str(d["DescuentoPct"])) / 100
+            if d.get("DescuentoMonto"):
+                monto -= Decimal(str(d["DescuentoMonto"]))
+            if d.get("RecargoPct"):
+                monto += monto * Decimal(str(d["RecargoPct"])) / 100
+            if d.get("RecargoMonto"):
+                monto += Decimal(str(d["RecargoMonto"]))
+            d["MontoItem"] = _round(monto)
+        out.append(d)
+    return out
+
+
+# ------------------------------------------------------------- documento
+def construir_documento(doc: dict) -> tuple[etree._Element, dict, list[dict]]:
+    """Construye <Documento ID="F{folio}T{tipo}"> SIN timbre ni firma.
+
+    Devuelve (documento, totales, detalle) para que construir_dte agregue TED y TmstFirma.
+    """
+    tipo = int(doc["TipoDTE"])
+    folio = int(doc["Folio"])
+    es_boleta = tipo in TIPOS_BOLETA
+    doc_id = f"F{folio}T{tipo}"
+
+    documento = etree.Element(NS + "Documento", ID=doc_id)
+    enc = _sub(documento, "Encabezado")
+
+    # IdDoc
+    iddoc_data = {"TipoDTE": tipo, "Folio": folio, "FchEmis": doc["FchEmis"]}
+    for k in (ORDEN_IDDOC_BOLETA if es_boleta else ORDEN_IDDOC):
+        if k in doc and k not in iddoc_data:
+            iddoc_data[k] = doc[k]
+    if es_boleta:
+        iddoc_data.setdefault("IndServicio", 3)  # 3 = boleta de venta y servicios
+    elif tipo in (33, 34, 43) and "FmaPago" not in iddoc_data:
+        iddoc_data["FmaPago"] = 2  # el SII asume 2 (crédito) si no viene; mejor explicitarlo
+    _emit_ordenado(_sub(enc, "IdDoc"), iddoc_data, ORDEN_IDDOC_BOLETA if es_boleta else ORDEN_IDDOC)
+
+    # Emisor / Receptor
+    emisor = dict(doc["Emisor"])
+    if es_boleta:
+        # En boletas los tags de emisor se llaman RznSocEmisor / GiroEmisor.
+        if "RznSoc" in emisor:
+            emisor["RznSocEmisor"] = emisor.pop("RznSoc")
+        if "GiroEmis" in emisor:
+            emisor["GiroEmisor"] = emisor.pop("GiroEmis")
+        emisor.pop("Acteco", None)
+    _emit_ordenado(_sub(enc, "Emisor"), emisor, ORDEN_EMISOR_BOLETA if es_boleta else ORDEN_EMISOR)
+    receptor = dict(doc["Receptor"])
+    if es_boleta:
+        receptor.pop("GiroRecep", None)
+    _emit_ordenado(_sub(enc, "Receptor"), receptor, ORDEN_RECEPTOR_BOLETA if es_boleta else ORDEN_RECEPTOR)
+
+    # Totales
+    detalle = _completar_detalle(doc["Detalle"])
+    totales = doc.get("Totales") or calcular_totales(detalle, tipo, dsc_rcg_global=doc.get("DscRcgGlobal"))
+    if es_boleta:
+        totales = {k: v for k, v in totales.items() if k in ORDEN_TOTALES_BOLETA}
+    _emit_ordenado(_sub(enc, "Totales"), totales, ORDEN_TOTALES_BOLETA if es_boleta else ORDEN_TOTALES)
+
+    # Detalle
+    for it in detalle:
+        _emit_ordenado(_sub(documento, "Detalle"), it, ORDEN_DETALLE_BOLETA if es_boleta else ORDEN_DETALLE)
+
+    # Descuentos/recargos globales
+    for i, dr in enumerate(doc.get("DscRcgGlobal") or [], start=1):
+        d = dict(dr)
+        d.setdefault("NroLinDR", i)
+        _emit_ordenado(_sub(documento, "DscRcgGlobal"), d, ORDEN_DSCRCG)
+
+    # Referencias
+    for i, ref in enumerate(doc.get("Referencia") or [], start=1):
+        r = dict(ref)
+        r.setdefault("NroLinRef", i)
+        _emit_ordenado(_sub(documento, "Referencia"), r, ORDEN_REFERENCIA_BOLETA if es_boleta else ORDEN_REFERENCIA)
+
+    return documento, totales, detalle
+
+
+def construir_dte(doc: dict, caf: CAF, cert: Certificado, timestamp: str | None = None) -> etree._Element:
+    """Construye <DTE version="1.0"> = <Documento> (+TED) + <Signature> firmado con el certificado.
+
+    Se declara xmlns:xsi en el propio <DTE> para que la canonicalización de <Documento> sea idéntica
+    tanto en el DTE aislado como dentro de <EnvioDTE> (que declara xsi en el root). Si no se hace,
+    la firma del DTE deja de validar al insertarlo en el sobre (error clásico "RFR / firma inválida").
+    """
+    ts = timestamp or datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    dte = etree.Element(NS + "DTE", version="1.0", nsmap={None: SIIDTE_NS, "xsi": XSI_NS})
+    documento, totales, detalle = construir_documento(doc)
+    dte.append(documento)
+    # Indentación legible ANTES de timbrar/firmar (la firma cubre el whitespace del Documento).
+    etree.indent(dte, space="  ")
+    # TED compacto (sin whitespace interno) + TmstFirma, con tails coherentes con la indentación.
+    ted = generar_ted(
+        caf=caf,
+        rut_emisor=doc["Emisor"]["RUTEmisor"],
+        tipo_dte=int(doc["TipoDTE"]),
+        folio=int(doc["Folio"]),
+        fecha_emision=doc["FchEmis"],
+        rut_receptor=doc["Receptor"]["RUTRecep"],
+        razon_social_receptor=doc["Receptor"].get("RznSocRecep", ""),
+        monto_total=int(totales["MntTotal"]),
+        nombre_item_1=detalle[0]["NmbItem"],
+        timestamp=ts,
+    )
+    documento[-1].tail = "\n    "
+    documento.append(ted)
+    ted.tail = "\n    "
+    tmst = _sub(documento, "TmstFirma", ts)
+    tmst.tail = "\n  "
+    firmar_por_id(parent=dte, referenced=documento, ref_id=documento.get("ID"), cert=cert)
+    return dte
+
+
+# -------------------------------------------------------------- sobre
+def _caratula(parent: etree._Element, caratula: dict, dtes: Iterable[etree._Element], boleta: bool) -> None:
+    car = etree.SubElement(parent, NS + "Caratula", version="1.0")
+    _sub(car, "RutEmisor", caratula["RutEmisor"])
+    _sub(car, "RutEnvia", caratula["RutEnvia"])
+    _sub(car, "RutReceptor", caratula.get("RutReceptor", "60803000-K"))
+    _sub(car, "FchResol", caratula["FchResol"])
+    _sub(car, "NroResol", caratula["NroResol"])
+    _sub(car, "TmstFirmaEnv", caratula.get("TmstFirmaEnv") or datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
+    conteo: dict[str, int] = {}
+    for d in dtes:
+        tipo = d.findtext(f".//{NS}TipoDTE")
+        conteo[tipo] = conteo.get(tipo, 0) + 1
+    for tipo, n in conteo.items():
+        st = _sub(car, "SubTotDTE")
+        _sub(st, "TpoDTE", tipo)
+        _sub(st, "NroDTE", n)
+
+
+def _construir_sobre(root_tag: str, xsd: str, dtes: list[etree._Element], caratula: dict,
+                     cert: Certificado, set_id: str = "SetDoc") -> etree._Element:
+    root = etree.Element(NS + root_tag, nsmap={None: SIIDTE_NS, "xsi": XSI_NS}, version="1.0")
+    root.set(f"{{{XSI_NS}}}schemaLocation", f"{SIIDTE_NS} {xsd}")
+    setdte = etree.SubElement(root, NS + "SetDTE", ID=set_id)
+    _caratula(setdte, caratula, dtes, boleta=(root_tag == "EnvioBOLETA"))
+    # Indentar el esqueleto ANTES de insertar los DTE ya firmados: etree.indent() reemplaza el
+    # whitespace existente y rompería las firmas de cada <Documento>.
+    etree.indent(root, space="  ")
+    for d in dtes:
+        setdte.append(copy.deepcopy(d))
+    for i, child in enumerate(setdte):
+        child.tail = "\n    " if i < len(setdte) - 1 else "\n  "
+    firmar_por_id(parent=root, referenced=setdte, ref_id=set_id, cert=cert)
+    return root
+
+
+def construir_envio_dte(dtes: list[etree._Element], caratula: dict, cert: Certificado) -> etree._Element:
+    """Sobre <EnvioDTE> (facturas, notas, guías, etc.). Máximo 2.000 DTE por envío."""
+    if len(dtes) > 2000:
+        raise ValueError("Un EnvioDTE admite como máximo 2.000 documentos.")
+    return _construir_sobre("EnvioDTE", "EnvioDTE_v10.xsd", dtes, caratula, cert)
+
+
+def construir_envio_boleta(dtes: list[etree._Element], caratula: dict, cert: Certificado) -> etree._Element:
+    """Sobre <EnvioBOLETA> (tipos 39/41). Máximo 500 boletas por envío (recomendado 50)."""
+    if len(dtes) > 500:
+        raise ValueError("Un EnvioBOLETA admite como máximo 500 boletas.")
+    return _construir_sobre("EnvioBOLETA", "EnvioBOLETA_v11.xsd", dtes, caratula, cert)
+
+
+def serializar(root: etree._Element) -> bytes:
+    """XML final en ISO-8859-1 con declaración (primera línea) y root en la segunda, como exige el SII."""
+    xml = etree.tostring(root, encoding=ENCODING, xml_declaration=False, pretty_print=False)
+    # lxml escribe la declaración con comillas simples; el SII muestra siempre comillas dobles.
+    return b'<?xml version="1.0" encoding="ISO-8859-1"?>' + b"\n" + xml
