@@ -1,0 +1,55 @@
+[project]
+name = "sii-conector"
+version = "0.1.0"
+description = "Conector (puente) entre un sistema de negocio y el SII de Chile: emision, firma, envio y seguimiento de DTE, boletas, RVD e intercambio."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.32,<1.0",
+    "pydantic>=2.9,<3.0",
+    "pydantic-settings>=2.6,<3.0",
+    "SQLAlchemy>=2.0.36,<2.1",
+    "lxml>=5.3,<7.0",
+    "cryptography>=43.0",
+    "requests>=2.32,<3.0",
+    "python-multipart>=0.0.12",
+    "tzdata>=2024.2; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+# Representacion impresa (PDF417 del timbre)
+impresion = ["pdf417gen>=0.7.1", "pillow>=10.4"]
+# Backend PostgreSQL (recomendado en produccion)
+postgres = ["psycopg[binary]>=3.2"]
+dev = ["pytest>=8.3", "httpx>=0.27", "ruff>=0.7"]
+
+[project.scripts]
+sii-conector = "sii_conector.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# Los XSD oficiales viajan dentro del paquete sii_toolkit (hatchling incluye los datos del
+# directorio del paquete): el conector los encuentra tambien instalado o en el contenedor.
+packages = ["src/sii_conector", "src/sii_toolkit"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+# src/sii_toolkit es una copia VERBATIM del toolkit del vault: no se reformatea,
+# para que un diff contra el original siga siendo legible.
+extend-exclude = ["src/sii_toolkit"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008"]

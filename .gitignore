@@ -1,0 +1,35 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Configuracion local: solo se versiona la plantilla
+.env
+.env.*
+!.env.example
+
+# Bases SQLite locales, sus archivos WAL/SHM y respaldos
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.respaldo-*
+data/*
+!data/certs/
+!data/xml/
+data/certs/*
+!data/certs/.gitkeep
+data/xml/*
+!data/xml/.gitkeep
+
+# Secretos tributarios: el CAF trae la llave privada (RSASK) y el .pfx es el certificado digital
+caf*.xml
+*.pfx
+*.p12
+*.pem
+*.key
+!tests/fixtures/certificado_prueba.pfx

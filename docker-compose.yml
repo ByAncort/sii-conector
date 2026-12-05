@@ -1,0 +1,52 @@
+# Despliegue de referencia: PostgreSQL + API + worker (dos procesos, una imagen).
+# Las claves de API de los clientes NO van aqui: se emiten por API/CLI y se guardan hasheadas.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sii
+      POSTGRES_USER: sii
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cambiar}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sii"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    environment: &entorno
+      SII_AMBIENTE: ${SII_AMBIENTE:-certificacion}
+      SII_DATABASE_URL: postgresql+psycopg://sii:${POSTGRES_PASSWORD:-cambiar}@db:5432/sii
+      SII_SECRET_KEY: ${SII_SECRET_KEY:?defina SII_SECRET_KEY (sii-conector genkey)}
+      SII_ADMIN_KEY: ${SII_ADMIN_KEY:?defina la clave de administracion}
+      SII_ENVIO_HABILITADO: ${SII_ENVIO_HABILITADO:-false}
+      SII_LOG_LEVEL: ${SII_LOG_LEVEL:-INFO}
+      TZ: America/Santiago
+    volumes:
+      # Los certificados .pfx se montan de solo lectura desde el host o un secret.
+      - ./data/certs:/app/data/certs:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: ["python", "-m", "sii_conector.worker"]
+    environment: *entorno
+    volumes:
+      - ./data/certs:/app/data/certs:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    # Un solo worker: basta para el volumen tipico y evita competir por los folios.
+    # Con PostgreSQL puede escalar (SELECT ... FOR UPDATE SKIP LOCKED), ver ARQUITECTURA.md.
+    deploy:
+      replicas: 1
+
+volumes:
+  pgdata:

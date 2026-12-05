@@ -1,0 +1,388 @@
+"""Contrato HTTP del conector (Pydantic v2).
+
+El ERP habla en lenguaje de negocio (receptor, detalle, precios) y el conector traduce a los
+tags del SII. Asi el ERP no necesita conocer el XSD ni el orden de los elementos.
+"""
+from __future__ import annotations
+
+from datetime import date
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from sii_toolkit.envio import dv_rut, split_rut
+
+Rut = Annotated[str, Field(min_length=3, max_length=12, examples=["76000000-0"])]
+
+TIPOS_SOPORTADOS = {33, 34, 39, 41, 52, 56, 61}
+
+
+def normalizar_rut(valor: str) -> str:
+    """'76.000.000-0' -> '76000000-0'. Valida el digito verificador (modulo 11)."""
+    cuerpo, dv = split_rut(valor)
+    esperado = dv_rut(cuerpo)
+    if dv != esperado:
+        raise ValueError(f"RUT {valor!r}: digito verificador invalido (deberia ser {esperado})")
+    return f"{int(cuerpo)}-{dv}"
+
+
+class _Base(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+# --------------------------------------------------------------------- clientes
+class ClienteIn(_Base):
+    slug: str = Field(min_length=3, max_length=40, examples=["ferreteria-lopez"],
+                      description="Identificador estable del cliente: minusculas, numeros y guiones")
+    nombre: str = Field(min_length=2, max_length=120)
+
+
+class ClienteOut(_Base):
+    slug: str
+    nombre: str
+    activo: bool
+    empresas: list[dict] = Field(default_factory=list)
+    webhook_url: str | None = None
+    webhook_eventos: list[str] = Field(default_factory=list)
+    claves_activas: int = 0
+    limites: LimitesOut | None = None
+
+
+class ClaveApiOut(_Base):
+    prefijo: str
+    nombre: str
+    clave: str | None = Field(
+        default=None,
+        description="La clave completa. Se muestra UNA sola vez: guardela en su gestor de secretos.",
+    )
+
+
+class LimitesIn(_Base):
+    """Plan del cliente. 0 = sin limite. Omitir un campo lo deja como esta."""
+
+    limite_api_minuto: int | None = Field(default=None, ge=0, le=100_000)
+    limite_emision_minuto: int | None = Field(default=None, ge=0, le=100_000)
+    cuota_documentos_mes: int | None = Field(default=None, ge=0)
+    cuota_empresas: int | None = Field(default=None, ge=0)
+
+
+class LimitesOut(_Base):
+    limite_api_minuto: int
+    limite_emision_minuto: int
+    cuota_documentos_mes: int
+    cuota_empresas: int
+    por_defecto: dict[str, int] = Field(
+        default_factory=dict, description="Valores del despliegue que se aplican cuando el plan trae 0"
+    )
+
+
+class ConsumoOut(_Base):
+    periodo: str = Field(description="AAAA-MM en hora de Chile")
+    documentos_emitidos: int
+    cuota_documentos_mes: int = Field(description="0 = sin cuota")
+    documentos_disponibles: int | None = Field(description="null si no hay cuota")
+    documentos_rechazados_por_sii: int
+    sobres_enviados: int
+    empresas: int
+    cuota_empresas: int
+    ritmo: list[dict] = Field(default_factory=list)
+
+
+class WebhookIn(_Base):
+    url: str | None = Field(
+        default=None, max_length=400, description="null borra el webhook del cliente"
+    )
+    eventos: list[str] = Field(
+        default_factory=list,
+        description="Vacio = todos. Disponibles: dte.enviado, dte.aceptado, dte.reparo, "
+        "dte.rechazado, envio.error",
+    )
+
+
+class WebhookOut(_Base):
+    url: str | None
+    eventos: list[str]
+    secreto: str | None = Field(
+        default=None,
+        description="Secreto HMAC para verificar la cabecera X-SII-Firma. Se muestra UNA sola vez.",
+    )
+
+
+# --------------------------------------------------------------------- empresa
+class EmpresaIn(_Base):
+    rut: Rut
+    razon_social: str = Field(max_length=100)
+    giro: str = Field(max_length=80)
+    acteco: int | None = Field(default=None, description="Codigo de actividad economica del SII")
+    direccion: str = Field(max_length=70)
+    comuna: str = Field(max_length=20)
+    ciudad: str | None = Field(default=None, max_length=20)
+    correo: str | None = Field(default=None, max_length=80, description="Casilla de intercambio")
+    telefono: str | None = Field(default=None, max_length=20)
+
+    fecha_resolucion: date = Field(description="FchResol de la resolucion que autoriza a emitir")
+    numero_resolucion: int = Field(default=0, description="NroResol (0 en certificacion)")
+
+    rut_firmante: Rut = Field(description="RUT del titular del certificado digital")
+    ambiente: Literal["certificacion", "produccion"] | None = Field(
+        default=None,
+        description="Ambiente de ESTA empresa. Por omision, el del despliegue. Un cliente puede "
+        "estar certificando mientras otro ya factura en produccion.",
+    )
+    certificado_path: str | None = Field(
+        default=None, description="Ruta del .pfx en el servidor. Alternativa: subirlo por API."
+    )
+    certificado_password: str | None = Field(
+        default=None, min_length=1, description="Se guarda cifrada; no se devuelve nunca"
+    )
+
+    @field_validator("rut", "rut_firmante")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        return normalizar_rut(v)
+
+    @model_validator(mode="after")
+    def _certificado(self) -> EmpresaIn:
+        if self.certificado_path and not self.certificado_password:
+            raise ValueError("certificado_path exige certificado_password")
+        return self
+
+
+class EmpresaOut(_Base):
+    id: str
+    rut: str
+    ambiente: str
+    razon_social: str
+    giro: str
+    fecha_resolucion: date
+    numero_resolucion: int
+    rut_firmante: str
+    certificado_cargado: bool = False
+    certificado_vigente_hasta: date | None = None
+    activo: bool
+
+
+# --------------------------------------------------------------------- CAF / folios
+class CafOut(_Base):
+    id: str
+    tipo_dte: int
+    folio_desde: int
+    folio_hasta: int
+    fecha_autorizacion: date
+    ambiente: str
+    activo: bool
+    folios_disponibles: int
+    folios_emitidos: int
+    vencido: bool = Field(description="CAF con mas de 6 meses: el SII ya no acepta esos folios")
+
+
+class StockFolios(_Base):
+    tipo_dte: int
+    disponibles: int
+    reservados: int
+    emitidos: int
+    anulados: int
+    proximo_folio: int | None
+    ultimo_folio_autorizado: int | None
+
+
+# --------------------------------------------------------------------- DTE
+class ReceptorIn(_Base):
+    rut: Rut
+    razon_social: str = Field(max_length=100)
+    giro: str | None = Field(default=None, max_length=40)
+    direccion: str | None = Field(default=None, max_length=70)
+    comuna: str | None = Field(default=None, max_length=20)
+    ciudad: str | None = Field(default=None, max_length=20)
+    correo: str | None = Field(default=None, max_length=80)
+    contacto: str | None = Field(default=None, max_length=80)
+    codigo_interno: str | None = Field(default=None, max_length=20)
+
+    @field_validator("rut")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        return normalizar_rut(v)
+
+
+class LineaIn(_Base):
+    nombre: str = Field(max_length=80, description="NmbItem")
+    descripcion: str | None = Field(default=None, max_length=1000)
+    codigo: str | None = Field(default=None, max_length=35)
+    cantidad: float = Field(default=1, gt=0)
+    precio: float = Field(ge=0, description="Precio unitario. En boletas (39) es precio CON IVA")
+    unidad: str | None = Field(default=None, max_length=4)
+    exento: bool = Field(default=False, description="IndExe=1: la linea no paga IVA")
+    descuento_pct: float | None = Field(default=None, ge=0, le=100)
+    descuento_monto: int | None = Field(default=None, ge=0)
+    recargo_monto: int | None = Field(default=None, ge=0)
+    monto: int | None = Field(default=None, description="MontoItem; si no viene se calcula")
+
+
+class ReferenciaIn(_Base):
+    tipo_documento: str = Field(max_length=3, description="TpoDocRef: 33, 801, SET, ...")
+    folio: str = Field(max_length=18)
+    fecha: date | None = None
+    codigo: int | None = Field(default=None, description="CodRef: 1 anula, 2 corrige texto, 3 corrige monto")
+    razon: str | None = Field(default=None, max_length=90)
+    rut_otro: str | None = Field(default=None, max_length=12)
+
+
+class DescuentoGlobalIn(_Base):
+    tipo: Literal["D", "R"] = Field(description="D descuento, R recargo")
+    glosa: str = Field(max_length=45)
+    valor_tipo: Literal["%", "$"] = "%"
+    valor: float = Field(gt=0)
+    exento: bool = False
+
+
+class EmitirDteIn(_Base):
+    empresa_rut: Rut
+    tipo_dte: int = Field(description="33 factura, 34 exenta, 39 boleta, 52 guia, 56 ND, 61 NC")
+    receptor: ReceptorIn
+    detalle: list[LineaIn] = Field(min_length=1, max_length=60)
+
+    fecha_emision: date | None = Field(default=None, description="Por omision, hoy")
+    forma_pago: int | None = Field(default=None, description="FmaPago: 1 contado, 2 credito, 3 sin costo")
+    fecha_vencimiento: date | None = None
+    referencias: list[ReferenciaIn] = Field(default_factory=list, max_length=40)
+    descuentos_globales: list[DescuentoGlobalIn] = Field(default_factory=list, max_length=20)
+    tipo_despacho: int | None = Field(default=None, description="Guias (52): TipoDespacho")
+    indicador_traslado: int | None = Field(default=None, description="Guias (52): IndTraslado")
+
+    idempotency_key: str | None = Field(
+        default=None,
+        max_length=120,
+        description="Id de la venta en el ERP. Dos POST con la misma clave devuelven el MISMO folio.",
+    )
+    referencia_externa: str | None = Field(default=None, max_length=120)
+    encolar: bool = Field(default=True, description="false: deja el DTE en GENERADO sin enviarlo al SII")
+
+    @field_validator("empresa_rut")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        return normalizar_rut(v)
+
+    @field_validator("tipo_dte")
+    @classmethod
+    def _tipo(cls, v: int) -> int:
+        if v not in TIPOS_SOPORTADOS:
+            raise ValueError(f"Tipo de DTE {v} no soportado. Soportados: {sorted(TIPOS_SOPORTADOS)}")
+        return v
+
+    @model_validator(mode="after")
+    def _coherencia(self) -> EmitirDteIn:
+        if self.tipo_dte in {56, 61} and not self.referencias:
+            raise ValueError(
+                "Las notas de credito/debito (56/61) exigen al menos una Referencia "
+                "al documento corregido"
+            )
+        if self.tipo_dte == 34 and any(not ln.exento for ln in self.detalle):
+            # El documento completo es exento: se fuerza, no se rechaza.
+            for ln in self.detalle:
+                ln.exento = True
+        return self
+
+
+class Totales(_Base):
+    neto: int = 0
+    exento: int = 0
+    iva: int = 0
+    total: int = 0
+
+
+class DteOut(_Base):
+    id: str
+    empresa_rut: str
+    canal: str
+    tipo_dte: int
+    folio: int
+    fecha_emision: date
+    receptor_rut: str
+    totales: Totales
+    estado: str
+    estado_sii: str | None = None
+    glosa_sii: str | None = None
+    track_id: str | None = None
+    envio_id: str | None = None
+    hash_documento: str
+    idempotency_key: str | None = None
+    enlaces: dict[str, str] = Field(default_factory=dict)
+
+
+# --------------------------------------------------------------------- envios
+class EnvioOut(_Base):
+    id: str
+    empresa_rut: str
+    canal: str
+    tipo_sobre: str
+    nro_documentos: int
+    track_id: str | None
+    estado: str
+    estado_sii: str | None
+    glosa_sii: str | None
+    intentos: int
+    hash: str
+    respuestas: dict[str, Any] | None = None
+
+
+class ResultadoCola(_Base):
+    sobres_creados: int
+    documentos_encolados: int
+    enviados: int
+    errores: list[str] = Field(default_factory=list)
+    envios: list[EnvioOut] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------- consultas
+class ConsultaEstadoDteIn(_Base):
+    empresa_rut: Rut
+    tipo_dte: int
+    folio: int
+    rut_receptor: Rut
+    monto_total: int
+    fecha_emision: date
+    avanzada: bool = Field(default=False, description="QueryEstDteAv (incluye la firma del DTE)")
+
+    @field_validator("empresa_rut", "rut_receptor")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        return normalizar_rut(v)
+
+
+# --------------------------------------------------------------------- RVD
+class RvdIn(_Base):
+    empresa_rut: Rut
+    fecha: date
+    secuencia: int = Field(default=1, ge=1, description="SecEnvio: 2+ corrige un RVD ya enviado")
+
+    @field_validator("empresa_rut")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        return normalizar_rut(v)
+
+
+class LibroGuiasIn(_Base):
+    empresa_rut: Rut
+    periodo: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="Periodo tributario AAAA-MM")
+    folio_notificacion: int = Field(ge=1, lt=10**18,
+                                    description="Folio de la notificacion del SII que pide el libro")
+
+    @field_validator("empresa_rut")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        return normalizar_rut(v)
+
+
+# --------------------------------------------------------------------- salud
+class ChequeoSalud(_Base):
+    nivel: Literal["ok", "aviso", "error"]
+    asunto: str
+    detalle: str
+
+
+class SaludOut(_Base):
+    ambiente: str
+    envio_habilitado: bool
+    base_datos: str
+    version: str
+    chequeos: list[ChequeoSalud] = Field(default_factory=list)
