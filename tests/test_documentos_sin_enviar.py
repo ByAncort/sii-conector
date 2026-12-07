@@ -94,6 +94,60 @@ def test_una_subida_que_falla_lo_anota_y_al_agotar_los_reintentos_lo_dice(
     assert len(del_sobre) == 1 and del_sobre[0].payload["envio_id"] == sobre.id
 
 
+def test_el_reintento_manual_de_un_sobre_agotado_arranca_una_ronda_nueva(
+    db, cliente_a, venta, monkeypatch
+):
+    monkeypatch.setattr(settings, "envio_habilitado", True)
+    monkeypatch.setattr(settings, "reintentos_max", 1)
+
+    def token_rechazado(*_a, **_k):
+        raise RuntimeError("el SII no reconoce el certificado")
+
+    monkeypatch.setattr(sobres, "obtener_token", token_rechazado)
+    doc = emitir(db, venta, cuantos=1)[0]
+    sobre = sobres.procesar_cola(db)["envios"][0]
+    assert sobre.estado == EstadoEnvio.ERROR.value      # agotado al primer intento
+
+    # Se corrige la configuración y se reintenta a mano: sale.
+    monkeypatch.setattr(sobres, "obtener_token", lambda *_a, **_k: "TOKEN")
+    monkeypatch.setattr(
+        sobres.envio_sii, "enviar_dte",
+        lambda *_a, **_k: ResultadoUpload(status="0", track_id="777", rut_sender=None,
+                                          rut_company=None, file=None, timestamp=None,
+                                          detalle=[], xml=""),
+    )
+    sobres.reintentar(db, sobre.id, cliente_a.id)
+
+    assert sobre.estado == EstadoEnvio.ENVIADO.value
+    assert sobre.intentos == 1
+    db.refresh(doc)
+    assert doc.estado == EstadoDte.ENVIADO.value and doc.glosa_sii is None
+
+
+def test_si_el_reintento_manual_vuelve_a_fallar_quedan_los_reintentos_automaticos(
+    db, cliente_a, venta, monkeypatch
+):
+    monkeypatch.setattr(settings, "envio_habilitado", True)
+    monkeypatch.setattr(settings, "reintentos_max", 2)
+
+    def token_rechazado(*_a, **_k):
+        raise RuntimeError("el SII no responde")
+
+    monkeypatch.setattr(sobres, "obtener_token", token_rechazado)
+    emitir(db, venta, cuantos=1)
+    sobre = sobres.procesar_cola(db)["envios"][0]
+    sobre.proximo_intento = datetime.now(UTC) - timedelta(seconds=1)
+    db.flush()
+    sobres.procesar_cola(db)
+    assert sobre.estado == EstadoEnvio.ERROR.value and sobre.intentos == 2
+
+    sobres.reintentar(db, sobre.id, cliente_a.id)
+
+    # Falló de nuevo, pero es el primer intento de la ronda: queda pendiente, no agotado.
+    assert sobre.estado == EstadoEnvio.PENDIENTE.value
+    assert sobre.intentos == 1
+
+
 def test_cuando_por_fin_sale_el_motivo_anterior_se_borra(db, empresa, venta, monkeypatch):
     docs = emitir(db, venta)
     sobres.procesar_cola(db)            # simulado: queda con el motivo

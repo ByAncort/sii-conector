@@ -165,6 +165,15 @@ X-SII-Firma: sha256=<hmac del cuerpo con su secreto>
 
 Eventos: `dte.enviado`, `dte.aceptado`, `dte.reparo`, `dte.rechazado`, `envio.error`.
 
+`envio.error` llega **por documento** (con `dte_id`, `estado` `ENCOLADO` y el motivo en
+`glosa_sii`) cada vez que un documento no puede salir: envío deshabilitado
+(`SII_ENVIO_HABILITADO=false`), subida fallida (reintentando o con los reintentos agotados) o sobre
+que no se pudo armar. Se avisa una vez por situación, no en cada ciclo de la cola. Cuando el
+documento por fin sale, `dte.enviado` llega con `glosa_sii` en `null`. Al agotar los reintentos
+llega además el aviso del sobre (con `envio_id`, sin `dte_id`). Corregida la configuración,
+`POST /v1/envios/{envio_id}/reintentar` vuelve a subir el sobre con una ronda nueva de reintentos
+(el `envio_id` viene en `GET /v1/dte/{id}`).
+
 Verifique **siempre** la firma antes de confiar en el cuerpo:
 
 ```python
@@ -199,13 +208,6 @@ SII_ENVIO_HABILITADO=true
 ```
 
 Las claves de los clientes no van en la configuración: se emiten por API o CLI y en la base queda
-`envio.error` llega **por documento** (con `dte_id`, `estado` `ENCOLADO` y el motivo en
-`glosa_sii`) cada vez que un documento no puede salir: envío deshabilitado
-(`SII_ENVIO_HABILITADO=false`), subida fallida (reintentando o con los reintentos agotados) o sobre
-que no se pudo armar. Se avisa una vez por situación, no en cada ciclo de la cola. Cuando el
-documento por fin sale, `dte.enviado` llega con `glosa_sii` en `null`. Al agotar los reintentos
-llega además el aviso del sobre (con `envio_id`, sin `dte_id`).
-
 solo su hash.
 
 4. Dos procesos:

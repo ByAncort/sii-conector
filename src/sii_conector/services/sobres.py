@@ -363,5 +363,9 @@ def reintentar(session: Session, envio_id: str, cliente_id: str) -> Envio:
         )
     sobre.estado = EstadoEnvio.PENDIENTE.value
     sobre.proximo_intento = datetime.now(UTC)
+    # Un reintento manual llega después de corregir algo (el certificado, la resolución): arranca una
+    # ronda nueva. Con el contador heredado, un sobre agotado volvía a ERROR a la primera falla, sin
+    # los reintentos automáticos que cubren una caída pasajera del SII.
+    sobre.intentos = 0
     session.flush()
     return despachar(session, sobre)
