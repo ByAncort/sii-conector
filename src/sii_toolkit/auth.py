@@ -18,6 +18,7 @@ el token ~1 hora (se renueva con cada uso). Se envía como cookie:  Cookie: TOKE
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -67,12 +68,26 @@ def soap_call(url: str, operacion: str, params: list[tuple[str, str]] | None = N
             if ret is None or not (ret.text or "").strip():
                 fault = env.find(f".//{{{SOAP_NS}}}Fault")
                 raise SiiAuthError(f"Respuesta SOAP sin retorno: {etree.tostring(fault or env)[:500]!r}")
-            interno = ret.text  # el .jws devuelve el XML como string escapado
-            return etree.fromstring(interno.encode("utf-8") if isinstance(interno, str) else interno)
+            return _parsear_interno(ret.text)  # el .jws devuelve el XML como string escapado
         except (requests.RequestException, SiiAuthError, etree.XMLSyntaxError) as exc:
             ultimo = exc
             time.sleep(0.5 * intento)
     raise SiiAuthError(f"Sin respuesta de {url} tras {reintentos} intentos: {ultimo}")
+
+
+_DECLARACION_XML = re.compile(r"^\s*<\?xml[^>]*\?>")
+
+
+def _parsear_interno(interno: str | bytes) -> etree._Element:
+    """El XML interno de la respuesta, que dentro del SOAP ya viene decodificado como texto.
+
+    Se parsea como texto y sin su declaración. Re-codificarlo a UTF-8 y dejar que la declaración
+    (encoding="ISO-8859-1") lo decodificara de nuevo rompía las tildes de las glosas del SII: un
+    "Inválido" llegaba como "InvÃ¡lido", y lo que el SII ya mandaba dañado, como "Invï¿½lido".
+    """
+    if isinstance(interno, bytes):
+        return etree.fromstring(interno)
+    return etree.fromstring(_DECLARACION_XML.sub("", interno, count=1))
 
 
 def _estado(resp: etree._Element) -> tuple[str, str]:
