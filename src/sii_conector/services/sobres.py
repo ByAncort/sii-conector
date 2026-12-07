@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 from lxml import etree
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from sii_toolkit import envio as envio_sii
@@ -56,6 +57,53 @@ def _registrar(session: Session, *, envio_id: str | None = None, dte_id: str | N
         EventoSii(cliente_id=cliente_id, envio_id=envio_id, dte_id=dte_id, fuente=fuente,
                   estado=estado, glosa=(glosa or "")[:4000], detalle=detalle)
     )
+
+
+# --------------------------------------------------------------------- documentos sin enviar
+MOTIVO_SIMULADO = (
+    "No enviado al SII: el conector tiene el envío deshabilitado (SII_ENVIO_HABILITADO=false). "
+    "Se enviará cuando se habilite."
+)
+
+
+def motivo_no_enviado(sobre: Envio | None) -> str | None:
+    """Por qué los documentos de un sobre siguen sin llegar al SII, dicho para quien usa el ERP.
+
+    None mientras no haya nada que contar: un sobre recién armado o uno que ya tiene TRACKID.
+    """
+    if sobre is None or sobre.track_id:
+        return None
+    if sobre.estado == EstadoEnvio.SIMULADO.value:
+        return MOTIVO_SIMULADO
+    if sobre.estado == EstadoEnvio.ERROR.value:
+        return (
+            f"No se pudo enviar al SII tras {sobre.intentos} intentos: {sobre.glosa_sii}. "
+            "Revise la configuración de la empresa (certificado, resolución, ambiente) y reintente el envío."
+        )
+    if sobre.estado == EstadoEnvio.PENDIENTE.value and sobre.intentos > 0 and sobre.glosa_sii:
+        return f"No se pudo enviar al SII: {sobre.glosa_sii}. Se reintentará automáticamente."
+    return None
+
+
+def _anotar(session: Session, documentos: list[Dte], motivo: str) -> None:
+    """Deja el motivo en cada documento y le avisa al ERP, solo de los que no lo tenían ya.
+
+    Antes el motivo quedaba únicamente en el sobre: el documento seguía ENCOLADO sin glosa y el ERP
+    lo mostraba "en cola" para siempre, sin un error ni un aviso. Se avisa una vez por situación
+    (simulado, reintentando, agotado, sobre que no se arma) y no en cada ciclo de la cola.
+    """
+    nuevos = [d for d in documentos if d.glosa_sii != motivo]
+    for d in nuevos:
+        d.glosa_sii = motivo
+    session.flush()
+    if nuevos:
+        webhooks.avisar_documentos(session, nuevos, Evento.ENVIO_ERROR.value)
+
+
+def _anotar_sobre(session: Session, sobre: Envio) -> None:
+    motivo = motivo_no_enviado(sobre)
+    if motivo:
+        _anotar(session, list(session.scalars(select(Dte).where(Dte.envio_id == sobre.id))), motivo)
 
 
 # --------------------------------------------------------------------- armado del sobre
@@ -119,6 +167,7 @@ def despachar(session: Session, sobre: Envio) -> Envio:
         _registrar(session, envio_id=sobre.id, cliente_id=sobre.cliente_id, fuente="upload", estado="SIMULADO",
                    glosa=sobre.glosa_sii, detalle={"hash": sobre.hash, "bytes": len(sobre.xml)})
         session.flush()
+        _anotar_sobre(session, sobre)
         log.info("sobre %s simulado (%s documentos, %s bytes)", sobre.id, sobre.nro_documentos, len(sobre.xml))
         return sobre
 
@@ -167,6 +216,8 @@ def despachar(session: Session, sobre: Envio) -> Envio:
     documentos = list(session.scalars(select(Dte).where(Dte.envio_id == sobre.id)))
     for d in documentos:
         d.estado = EstadoDte.ENVIADO.value
+        # Lo que explicaba por qué no salía (simulado, reintento, sobre inválido) ya no aplica.
+        d.glosa_sii = None
     session.flush()
     webhooks.avisar_documentos(session, documentos, Evento.DTE_ENVIADO.value, track_id)
     log.info("sobre %s enviado, TRACKID=%s", sobre.id, track_id)
@@ -182,6 +233,7 @@ def _fallar(session: Session, sobre: Envio, motivo: str) -> Envio:
                estado=sobre.estado, glosa=motivo,
                detalle={"intento": sobre.intentos, "agotado": agotado})
     session.flush()
+    _anotar_sobre(session, sobre)
     log.warning("sobre %s intento %s fallo: %s", sobre.id, sobre.intentos, motivo)
     if agotado:
         log.error("sobre %s agoto los reintentos: requiere intervencion manual", sobre.id)
@@ -269,14 +321,26 @@ def procesar_cola(session: Session, cliente_id: str | None = None) -> dict:
                 break
             try:
                 sobre = armar_sobre(session, emp, canal, documentos)
+            except SQLAlchemyError:
+                raise
             except ErrorValidacionSii as exc:
                 # Un sobre que no valida no se envia: se marca el lote para revision manual.
                 msg = f"empresa {emp.rut} canal {canal}: {exc.mensaje} {exc.detalle}"
                 resultado["errores"].append(msg)
                 log.error("no se pudo armar el sobre: %s", msg)
-                for d in documentos:
-                    d.glosa_sii = f"Sobre invalido: {exc.mensaje}"
-                session.flush()
+                _anotar(session, documentos, f"Sobre invalido: {exc.mensaje}")
+                break
+            except Exception as exc:  # noqa: BLE001
+                # Cualquier otra falla al armar (un certificado que no carga, por ejemplo) se queda en
+                # esta empresa. Antes subía hasta el job y deshacía el ciclo completo de la cola, el de
+                # todos los clientes, sin dejar rastro en ningún documento. Ocurre antes de persistir
+                # nada (las fallas de la BD se relanzan arriba), así que la sesión sigue utilizable.
+                msg = f"empresa {emp.rut} canal {canal}: {type(exc).__name__}: {exc}"
+                resultado["errores"].append(msg)
+                log.error("no se pudo armar el sobre: %s", msg)
+                _anotar(session, documentos,
+                        f"No se pudo armar el sobre para el SII: {exc}. Revise la configuración de la "
+                        "empresa en el conector (certificado, resolución).")
                 break
             resultado["sobres_creados"] += 1
             despachar(session, sobre)

@@ -265,7 +265,9 @@ def test_aviso_de_rechazo_se_encola_y_viene_firmado(db, cliente_a):
     webhooks.avisar_documentos(db, [dte], Evento.DTE_RECHAZADO.value, sobre.track_id)
     db.commit()
 
-    aviso = db.query(Webhook).one()
+    # El ciclo de la cola (simulado en los tests) ya avisó que el documento no salió: acá interesa
+    # solo el aviso del rechazo.
+    aviso = db.query(Webhook).filter(Webhook.evento == Evento.DTE_RECHAZADO.value).one()
     assert aviso.evento == "dte.rechazado"
     assert aviso.estado == EstadoWebhook.PENDIENTE.value
     assert aviso.payload["folio"] == dte.folio

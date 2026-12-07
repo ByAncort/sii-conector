@@ -199,6 +199,13 @@ SII_ENVIO_HABILITADO=true
 ```
 
 Las claves de los clientes no van en la configuración: se emiten por API o CLI y en la base queda
+`envio.error` llega **por documento** (con `dte_id`, `estado` `ENCOLADO` y el motivo en
+`glosa_sii`) cada vez que un documento no puede salir: envío deshabilitado
+(`SII_ENVIO_HABILITADO=false`), subida fallida (reintentando o con los reintentos agotados) o sobre
+que no se pudo armar. Se avisa una vez por situación, no en cada ciclo de la cola. Cuando el
+documento por fin sale, `dte.enviado` llega con `glosa_sii` en `null`. Al agotar los reintentos
+llega además el aviso del sobre (con `envio_id`, sin `dte_id`).
+
 solo su hash.
 
 4. Dos procesos:
