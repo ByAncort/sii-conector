@@ -9,9 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..errors import NoEncontrado
-from ..models import Cliente, Dte, Empresa
+from ..models import Cliente, Dte, Empresa, EstadoDte
 from ..schemas import DteOut, EmitirDteIn, Totales
-from ..services import emision, impresion
+from ..services import emision, impresion, sobres
 from .deps import ClienteActual, ClienteEmisor, DbSession
 
 router = APIRouter(prefix="/v1/dte", tags=["dte"])
@@ -32,7 +32,7 @@ def dte_out(db: Session, fila: Dte) -> DteOut:
         ),
         estado=fila.estado,
         estado_sii=fila.estado_sii,
-        glosa_sii=fila.glosa_sii,
+        glosa_sii=_glosa(fila),
         track_id=fila.envio.track_id if fila.envio else None,
         envio_id=fila.envio_id,
         hash_documento=fila.hash_documento,
@@ -45,6 +45,17 @@ def dte_out(db: Session, fila: Dte) -> DteOut:
             "envio": f"/v1/envios/{fila.envio_id}" if fila.envio_id else "",
         },
     )
+
+
+def _glosa(fila: Dte) -> str | None:
+    """La glosa del documento o, si sigue en cola sin una propia, por qué su sobre no salió.
+
+    Cubre los documentos que quedaron en un sobre sin enviar antes de que el motivo se copiara a
+    cada documento: sin esto, consultarlos seguía diciendo solo "ENCOLADO".
+    """
+    if fila.glosa_sii or fila.estado != EstadoDte.ENCOLADO.value:
+        return fila.glosa_sii
+    return sobres.motivo_no_enviado(fila.envio)
 
 
 def _buscar(db: Session, dte_id: str, cliente: Cliente) -> Dte:
