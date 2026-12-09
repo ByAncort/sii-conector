@@ -118,6 +118,32 @@ def _receptor_sii(datos: EmitirDteIn) -> dict:
     return d
 
 
+def _transporte_sii(datos: EmitirDteIn) -> dict:
+    t = datos.transporte
+    d: dict = {}
+    if t.patente:
+        d["Patente"] = t.patente
+    if t.patente_carro:
+        d["PatenteCarro"] = t.patente_carro
+    if t.rut_transportista:
+        d["RUTTrans"] = t.rut_transportista
+    if t.rut_chofer and t.nombre_chofer:
+        d["Chofer"] = {"RUTChofer": t.rut_chofer, "NombreChofer": t.nombre_chofer}
+    if t.direccion_destino:
+        d["DirDest"] = t.direccion_destino
+    if t.comuna_destino:
+        d["CmnaDest"] = t.comuna_destino
+    if t.ciudad_destino:
+        d["CiudadDest"] = t.ciudad_destino
+    if t.fecha_salida:
+        d["FchSalida"] = t.fecha_salida.isoformat()
+    if t.hora_salida:
+        d["HraSalida"] = t.hora_salida.strftime("%H:%M:%S")
+    if t.fecha_llegada:
+        d["FchLlegada"] = t.fecha_llegada.isoformat()
+    return d
+
+
 def _detalle_sii(datos: EmitirDteIn) -> list[dict]:
     out: list[dict] = []
     for ln in datos.detalle:
@@ -201,6 +227,18 @@ def documento_sii(datos: EmitirDteIn, emp: Empresa, folio: int, fecha_emision: d
         "Receptor": _receptor_sii(datos),
         "Detalle": _detalle_sii(datos),
     }
+    if datos.origen and not es_boleta:
+        # El traslado sale de otro recinto: DirOrigen es el origen efectivo (Res. 144/2026).
+        doc["Emisor"]["DirOrigen"] = datos.origen.direccion
+        doc["Emisor"]["CmnaOrigen"] = datos.origen.comuna
+        if datos.origen.ciudad:
+            doc["Emisor"]["CiudadOrigen"] = datos.origen.ciudad
+        else:
+            doc["Emisor"].pop("CiudadOrigen", None)
+    if datos.transporte and not es_boleta:
+        transporte = _transporte_sii(datos)
+        if transporte:
+            doc["Transporte"] = transporte
     if datos.referencias:
         doc["Referencia"] = _referencias_sii(datos, fecha_emision)
     if datos.descuentos_globales:
