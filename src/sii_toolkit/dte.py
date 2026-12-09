@@ -54,6 +54,9 @@ ORDEN_RECEPTOR = ["RUTRecep", "CdgIntRecep", "RznSocRecep", "Extranjero", "GiroR
                   "DirRecep", "CmnaRecep", "CiudadRecep", "DirPostal", "CmnaPostal", "CiudadPostal"]
 ORDEN_RECEPTOR_BOLETA = ["RUTRecep", "CdgIntRecep", "RznSocRecep", "Contacto", "CorreoRecep", "TelefonoRecep",
                          "DirRecep", "CmnaRecep", "CiudadRecep", "DirPostal", "CmnaPostal", "CiudadPostal"]
+# Transporte (formato DTE 2.5): Chofer es un dict {"RUTChofer", "NombreChofer"} en ese orden.
+ORDEN_TRANSPORTE = ["Patente", "PatenteCarro", "RUTTrans", "Chofer", "DirDest", "CmnaDest", "CiudadDest",
+                    "FchSalida", "HraSalida", "FchLlegada"]
 ORDEN_TOTALES = ["MntNeto", "MntExe", "MntBase", "MntMargenCom", "TasaIVA", "IVA", "IVAProp", "IVATerc",
                  "ImptoReten", "IVANoRet", "CredEC", "GrntDep", "Comisiones", "MntTotal", "MontoNF",
                  "MontoPeriodo", "SaldoAnterior", "VlrPagar"]
@@ -216,6 +219,10 @@ def construir_documento(doc: dict) -> tuple[etree._Element, dict, list[dict]]:
     if es_boleta:
         receptor.pop("GiroRecep", None)
     _emit_ordenado(_sub(enc, "Receptor"), receptor, ORDEN_RECEPTOR_BOLETA if es_boleta else ORDEN_RECEPTOR)
+
+    # Transporte: va entre Receptor (y RUTSolicita) y Totales. Las boletas no lo tienen.
+    if doc.get("Transporte") and not es_boleta:
+        _emit_ordenado(_sub(enc, "Transporte"), doc["Transporte"], ORDEN_TRANSPORTE)
 
     # Totales
     detalle = _completar_detalle(doc["Detalle"])

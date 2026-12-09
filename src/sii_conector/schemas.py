@@ -5,7 +5,7 @@ tags del SII. Asi el ERP no necesita conocer el XSD ni el orden de los elementos
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, time
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -235,6 +235,48 @@ class DescuentoGlobalIn(_Base):
     exento: bool = False
 
 
+class OrigenIn(_Base):
+    """Origen efectivo del traslado cuando no es la direccion de la empresa (otro recinto)."""
+
+    direccion: str = Field(max_length=70, description="DirOrigen")
+    comuna: str = Field(max_length=20, description="CmnaOrigen")
+    ciudad: str | None = Field(default=None, max_length=20, description="CiudadOrigen")
+
+
+class TransporteIn(_Base):
+    """Seccion Transporte del DTE (formato 2.5, Res. Ex. SII 144/2026).
+
+    Si el chofer o el vehiculo no se conocen al emitir (transporte tercerizado), el ERP manda la
+    patente "DIFERIDO" y omite los RUT: su tipo en el XSD no admite texto.
+    """
+
+    patente: str | None = Field(default=None, max_length=8, description="Patente")
+    patente_carro: str | None = Field(default=None, max_length=8, description="PatenteCarro")
+    rut_transportista: str | None = Field(default=None, max_length=12, description="RUTTrans")
+    rut_chofer: str | None = Field(default=None, max_length=12, description="Chofer/RUTChofer")
+    nombre_chofer: str | None = Field(default=None, max_length=30, description="Chofer/NombreChofer")
+    direccion_destino: str | None = Field(default=None, max_length=70, description="DirDest")
+    comuna_destino: str | None = Field(default=None, max_length=20, description="CmnaDest")
+    ciudad_destino: str | None = Field(default=None, max_length=20, description="CiudadDest")
+    fecha_salida: date | None = Field(default=None, description="FchSalida")
+    hora_salida: time | None = Field(default=None, description="HraSalida")
+    fecha_llegada: date | None = Field(default=None, description="FchLlegada")
+
+    @field_validator("rut_transportista", "rut_chofer")
+    @classmethod
+    def _rut(cls, v: str | None) -> str | None:
+        return normalizar_rut(v) if v else None
+
+    @model_validator(mode="after")
+    def _chofer(self) -> TransporteIn:
+        # En el XSD <Chofer> exige RUTChofer y NombreChofer juntos.
+        if bool(self.rut_chofer) != bool(self.nombre_chofer):
+            raise ValueError("El chofer necesita RUT y nombre juntos")
+        if self.fecha_salida and self.fecha_llegada and self.fecha_llegada < self.fecha_salida:
+            raise ValueError("La fecha de llegada es anterior a la de salida")
+        return self
+
+
 class EmitirDteIn(_Base):
     empresa_rut: Rut
     tipo_dte: int = Field(description="33 factura, 34 exenta, 39 boleta, 52 guia, 56 ND, 61 NC")
@@ -248,6 +290,8 @@ class EmitirDteIn(_Base):
     descuentos_globales: list[DescuentoGlobalIn] = Field(default_factory=list, max_length=20)
     tipo_despacho: int | None = Field(default=None, description="Guias (52): TipoDespacho")
     indicador_traslado: int | None = Field(default=None, description="Guias (52): IndTraslado")
+    origen: OrigenIn | None = Field(default=None, description="Origen efectivo si no es la direccion de la empresa")
+    transporte: TransporteIn | None = Field(default=None, description="Datos del traslado (Res. 144/2026)")
 
     idempotency_key: str | None = Field(
         default=None,
