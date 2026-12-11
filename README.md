@@ -58,6 +58,40 @@ API completa antes de tener certificado real y postulación aprobada.
 
 Use la clave que imprimió el `demo` en la cabecera `X-API-Key` de todos los ejemplos.
 
+### Folios y certificado falsos para cualquier RUT
+
+Para probar con el RUT de una empresa real antes de tener sus folios de certificación. El SII
+**rechaza** todo lo que se haga con este material: solo sirve con `SII_ENVIO_HABILITADO=false`.
+
+**Archivos para cargar a mano** (no tocan la base). Escriben en `data\prueba\` del proyecto:
+
+```powershell
+docker compose run --rm --no-deps -v ${PWD}\data\prueba:/salida api sii-conector caf-prueba 78537934-9 --razon-social "EMPRESA 78537934 SPA" --salida /salida
+```
+
+```powershell
+docker compose run --rm --no-deps -v ${PWD}\data\prueba:/salida api sii-conector pfx-prueba 11111111-1 --nombre "FIRMANTE DE PRUEBA" --salida /salida/firmante.pfx
+```
+
+`caf-prueba` deja un XML por tipo (`caf_<rut>_T<tipo>_F<desde>-<hasta>.xml`; opciones `--tipos`,
+`--desde`, `--cantidad`), que se sube con `POST /v1/empresas/{rut}/caf`. El `.pfx` se sube con
+`POST /v1/empresas/{rut}/certificado`.
+
+**O cargarlos directo** en la base, sin archivos:
+
+```powershell
+docker compose exec api sii-conector folios-prueba 78537934-9 --cliente erp
+```
+
+Carga 100 folios falsos de cada tipo (33, 34, 39, 41, 52, 56, 61) en esa empresa del cliente `erp`
+(el cliente se crea antes con `sii-conector cliente erp`). Si la empresa no existe, la crea en
+`certificacion` con datos provisorios y un certificado falso guardado cifrado en la base. Repetido,
+carga el **siguiente** rango (101-200, ...). Opciones: `--tipos 33,61`, `--cantidad 500`,
+`--desde 1`, y al crear la empresa `--razon-social` y `--rut-firmante`.
+
+El `.pfx` falso lleva el RUT del titular donde lo ponen las entidades acreditadas, y el conector
+exige que sea el `rut_firmante` de la empresa. La clave por defecto es `prueba123` (`--clave` para otra) y vence en un año (`--dias`).
+
 ### Emitir una factura
 
 ```powershell

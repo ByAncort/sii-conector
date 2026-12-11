@@ -7,13 +7,16 @@
     salud      imprime los chequeos operativos
     cliente    da de alta un cliente (inquilino) y emite su clave de API
     demo       carga un cliente, una empresa y CAF de PRUEBA para probar sin credenciales
+    caf-prueba     escribe archivos XML de CAF FALSOS para cargarlos a mano
+    folios-prueba  carga CAF FALSOS en una empresa de certificacion (la crea si no existe)
+    pfx-prueba     genera un certificado .pfx FALSO con el RUT del titular
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 
@@ -162,6 +165,123 @@ def _demo(fixtures: Path) -> int:
     return 0
 
 
+def _rut(texto: str) -> str:
+    """Normaliza y valida el digito verificador: '78.537.934-9' -> '78537934-9'."""
+    from sii_toolkit.envio import dv_rut, split_rut
+
+    cuerpo, dv = split_rut(texto)
+    if dv_rut(cuerpo) != dv:
+        raise argparse.ArgumentTypeError(f"RUT invalido (digito verificador): {texto}")
+    return f"{int(cuerpo)}-{dv}"
+
+
+def _tipos(texto: str) -> list[int]:
+    try:
+        return [int(t) for t in texto.split(",") if t.strip()]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Tipos invalidos: {texto} (ej. 33,39,61)") from exc
+
+
+def _pfx_prueba(rut: str, nombre: str, clave: str, salida: Path, dias: int) -> int:
+    from .pruebas import generar_pfx
+
+    salida.write_bytes(generar_pfx(rut, nombre, clave, dias))
+    print(f"certificado FALSO de {rut} ({nombre}) escrito en {salida} | clave: {clave} | "
+          f"vence en {dias} dias")
+    print("El SII rechaza todo lo que se firme con el: solo para pruebas.")
+    return 0
+
+
+def _caf_prueba(rut: str, razon_social: str, tipos: list[int], desde: int, cantidad: int,
+                salida: Path) -> int:
+    """Solo escribe los XML (uno por tipo); no toca la base. Se cargan despues a mano."""
+    from .pruebas import generar_caf
+
+    if cantidad < 1 or desde < 1:
+        print("--desde y --cantidad deben ser 1 o mas", file=sys.stderr)
+        return 2
+    salida.mkdir(parents=True, exist_ok=True)
+    hasta = desde + cantidad - 1
+    for tipo in tipos:
+        archivo = salida / f"caf_{rut}_T{tipo}_F{desde}-{hasta}.xml"
+        archivo.write_text(generar_caf(rut, razon_social, tipo, desde, hasta), encoding="utf-8")
+        print(f"{archivo}")
+    print("CAF FALSOS de certificacion (IDK 100): el SII rechaza lo timbrado con ellos.")
+    print(f"Carguelos con POST /v1/empresas/{rut}/caf (campo de formulario 'archivo').")
+    return 0
+
+
+def _folios_prueba(rut: str, slug: str, tipos: list[int], cantidad: int, desde: int | None,
+                   razon_social: str | None, rut_firmante: str) -> int:
+    from sqlalchemy import func, select
+
+    from .db import crear_tablas, sesion
+    from .models import Caf, Cliente, Empresa
+    from .pruebas import generar_caf, generar_pfx
+    from .secretos import cifrar
+    from .services import folios
+
+    if cantidad < 1:
+        print("--cantidad debe ser 1 o mas", file=sys.stderr)
+        return 2
+    crear_tablas()
+    with sesion() as db:
+        cliente = db.scalar(select(Cliente).where(Cliente.slug == slug))
+        if cliente is None:
+            print(f"No existe el cliente {slug!r}. Creelo con: sii-conector cliente {slug}",
+                  file=sys.stderr)
+            return 2
+        emp = db.scalar(select(Empresa).where(Empresa.rut == rut, Empresa.cliente_id == cliente.id))
+        if emp is None:
+            # Empresa de prueba con datos provisorios y un certificado falso guardado cifrado en
+            # la base (como si se hubiera subido por POST /v1/empresas/{rut}/certificado).
+            clave_pfx = "prueba123"
+            emp = Empresa(
+                cliente_id=cliente.id,
+                ambiente="certificacion",
+                rut=rut,
+                razon_social=razon_social or f"EMPRESA DE PRUEBA {rut}",
+                giro="Servicios",
+                acteco=620200,
+                dir_origen="Direccion de prueba 123",
+                cmna_origen="Santiago",
+                ciudad_origen="Santiago",
+                correo="intercambio@ejemplo.cl",
+                fch_resol=date(2026, 1, 15),
+                nro_resol=0,
+                rut_envia=rut_firmante,
+                certificado_pfx=cifrar(generar_pfx(rut_firmante, "FIRMANTE DE PRUEBA", clave_pfx)),
+                certificado_password=cifrar(clave_pfx),
+                certificado_vence=date.today() + timedelta(days=365),
+            )
+            db.add(emp)
+            db.flush()
+            print(f"empresa {rut} creada en certificacion para el cliente {slug} "
+                  f"(datos provisorios, certificado falso del firmante {rut_firmante})")
+        elif emp.ambiente != "certificacion":
+            print(f"La empresa {rut} esta en {emp.ambiente}: los folios falsos son solo para "
+                  "certificacion.", file=sys.stderr)
+            return 2
+
+        errores = 0
+        for tipo in tipos:
+            inicio = desde
+            if inicio is None:
+                ultimo = db.scalar(select(func.max(Caf.folio_hasta)).where(
+                    Caf.empresa_id == emp.id, Caf.tipo_dte == tipo))
+                inicio = (ultimo or 0) + 1
+            fin = inicio + cantidad - 1
+            try:
+                caf = folios.registrar_caf(
+                    db, emp, generar_caf(rut, emp.razon_social, tipo, inicio, fin).encode("utf-8"))
+                print(f"CAF tipo {caf.tipo_dte}: folios {caf.folio_desde}-{caf.folio_hasta} cargados")
+            except Exception as exc:  # noqa: BLE001
+                errores += 1
+                print(f"CAF tipo {tipo}: {exc}", file=sys.stderr)
+    print("Folios FALSOS: el SII rechaza los documentos timbrados con ellos.")
+    return 1 if errores else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sii-conector", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -189,6 +309,34 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=Path(__file__).resolve().parents[2] / "tests" / "fixtures",
     )
+    p_caf = sub.add_parser("caf-prueba", help="escribe archivos XML de CAF FALSOS (no toca la base)")
+    p_caf.add_argument("rut", type=_rut, help="RUT de la empresa emisora, ej. 78537934-9")
+    p_caf.add_argument("--razon-social", required=True, help="razon social (va en el CAF)")
+    p_caf.add_argument("--tipos", type=_tipos, default=[33, 34, 39, 41, 52, 56, 61],
+                       help="tipos de DTE separados por coma (default 33,34,39,41,52,56,61)")
+    p_caf.add_argument("--desde", type=int, default=1, help="primer folio (default 1)")
+    p_caf.add_argument("--cantidad", type=int, default=100, help="folios por tipo (default 100)")
+    p_caf.add_argument("--salida", type=Path, required=True, help="carpeta donde escribir los XML")
+    p_fol = sub.add_parser(
+        "folios-prueba",
+        help="carga CAF FALSOS en una empresa de certificacion (la crea si no existe)",
+    )
+    p_fol.add_argument("rut", type=_rut, help="RUT de la empresa emisora, ej. 78537934-9")
+    p_fol.add_argument("--cliente", required=True, help="slug del cliente dueno de la empresa")
+    p_fol.add_argument("--tipos", type=_tipos, default=[33, 34, 39, 41, 52, 56, 61],
+                       help="tipos de DTE separados por coma (default 33,34,39,41,52,56,61)")
+    p_fol.add_argument("--cantidad", type=int, default=100, help="folios por tipo (default 100)")
+    p_fol.add_argument("--desde", type=int,
+                       help="primer folio (default: el siguiente al ultimo cargado de cada tipo)")
+    p_fol.add_argument("--razon-social", help="solo al crear la empresa")
+    p_fol.add_argument("--rut-firmante", type=_rut, default="11111111-1",
+                       help="titular del certificado falso, solo al crear la empresa")
+    p_pfx = sub.add_parser("pfx-prueba", help="genera un certificado .pfx FALSO (autofirmado)")
+    p_pfx.add_argument("rut", type=_rut, help="RUT del titular (persona que firma)")
+    p_pfx.add_argument("--nombre", default="FIRMANTE DE PRUEBA", help="nombre del titular")
+    p_pfx.add_argument("--clave", default="prueba123", help="clave del .pfx (default prueba123)")
+    p_pfx.add_argument("--salida", type=Path, required=True, help="archivo .pfx a escribir")
+    p_pfx.add_argument("--dias", type=int, default=365, help="vigencia en dias (default 365)")
 
     args = parser.parse_args(argv)
     if args.cmd == "genkey":
@@ -211,6 +359,14 @@ def main(argv: list[str] | None = None) -> int:
         return _worker(extra)
     if args.cmd == "demo":
         return _demo(args.fixtures)
+    if args.cmd == "caf-prueba":
+        return _caf_prueba(args.rut, args.razon_social, args.tipos, args.desde, args.cantidad,
+                           args.salida)
+    if args.cmd == "folios-prueba":
+        return _folios_prueba(args.rut, args.cliente, args.tipos, args.cantidad, args.desde,
+                              args.razon_social, args.rut_firmante)
+    if args.cmd == "pfx-prueba":
+        return _pfx_prueba(args.rut, args.nombre, args.clave, args.salida, args.dias)
     return 2
 
 
