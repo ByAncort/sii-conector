@@ -332,7 +332,9 @@ class Dte(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    empresa: Mapped[Empresa] = relationship(lazy="joined")
+    # selectin y no joined: el LEFT JOIN haria fallar todo SELECT ... FOR UPDATE de documentos en
+    # PostgreSQL ("cannot be applied to the nullable side of an outer join").
+    empresa: Mapped[Empresa] = relationship(lazy="selectin")
     envio: Mapped[Envio | None] = relationship(back_populates="documentos")
 
 

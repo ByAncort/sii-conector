@@ -29,7 +29,10 @@ _TMP = Path(tempfile.mkdtemp(prefix="sii-conector-test-"))
 os.environ.update(
     {
         "SII_AMBIENTE": "certificacion",
-        "SII_DATABASE_URL": f"sqlite:///{(_TMP / 'test.db').as_posix()}",
+        # SII_TEST_DATABASE_URL: correr la suite contra PostgreSQL, que es lo de produccion. OJO: cada
+        # test borra todas las tablas, asi que tiene que ser una base desechable.
+        "SII_DATABASE_URL": os.environ.get("SII_TEST_DATABASE_URL")
+        or f"sqlite:///{(_TMP / 'test.db').as_posix()}",
         "SII_DATOS_DIR": str(_TMP),
         "SII_SECRET_KEY": Fernet.generate_key().decode(),
         "SII_ADMIN_KEY": "admin-de-prueba",

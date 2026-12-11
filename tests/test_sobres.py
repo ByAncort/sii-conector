@@ -179,3 +179,15 @@ def test_documentos_sin_encolar_no_entran_a_la_cola(db, empresa, venta):
     emitir_dte(db, {**venta, "encolar": False})
     res = sobres.procesar_cola(db)
     assert res["sobres_creados"] == 0
+
+
+def test_bloquear_documentos_es_valido_en_postgresql():
+    """PostgreSQL rechaza FOR UPDATE con un OUTER JOIN; SQLite lo ignora y no lo detecta."""
+    from sqlalchemy import select
+    from sqlalchemy.dialects import postgresql
+
+    from sii_conector.models import Dte
+
+    sql = str(select(Dte).with_for_update(skip_locked=True).compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE" in sql
+    assert "JOIN" not in sql
