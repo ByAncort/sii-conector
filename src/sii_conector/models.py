@@ -81,6 +81,7 @@ class EstadoEnvio(enum.StrEnum):
     REPARO = "REPARO"
     RECHAZADO = "RECHAZADO"
     ERROR = "ERROR"            # agotados los reintentos
+    ANULADO = "ANULADO"        # no se envio: se anulo uno de sus documentos y el resto se reagrupa
 
 
 ESTADOS_ENVIO_FINALES = {
@@ -89,6 +90,7 @@ ESTADOS_ENVIO_FINALES = {
     EstadoEnvio.RECHAZADO.value,
     EstadoEnvio.ERROR.value,
     EstadoEnvio.SIMULADO.value,
+    EstadoEnvio.ANULADO.value,
 }
 
 

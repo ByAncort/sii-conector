@@ -28,7 +28,7 @@ from sii_toolkit.validar import chequeos_previos, validar
 
 from ..config import settings
 from ..errors import ErrorValidacionSii, NoEncontrado, SolicitudInvalida
-from ..models import Canal, Dte, Empresa, EstadoDte
+from ..models import Canal, Dte, Empresa, Envio, EstadoDte, EstadoEnvio, EventoSii
 from ..schemas import EmitirDteIn
 from ..secretos import certificado_de
 from . import folios, limites
@@ -361,6 +361,30 @@ def _verificar_localmente(dte_el: etree._Element, xml: bytes, emp: Empresa, cert
         raise ErrorValidacionSii(f"El documento no valida contra {esquema}", errores[:10])
 
 
+def _retirar_sobre(session: Session, sobre: Envio) -> None:
+    """Saca de la cola un sobre que no llego al SII; sus documentos vuelven a quedar sueltos.
+
+    El XML del sobre ya esta firmado con todos sus documentos: anular uno sin retirarlo lo enviaria
+    igual. Si alguna subida quedo sin respuesta, el SII pudo haberla recibido y no se permite.
+    """
+    subidas = session.scalars(
+        select(EventoSii).where(EventoSii.envio_id == sobre.id, EventoSii.fuente == "upload")
+    )
+    fallas = [e.detalle for e in subidas if e.detalle and "intento" in e.detalle]
+    if sobre.track_id or any(d.get("incierto", True) for d in fallas):
+        raise SolicitudInvalida(
+            "No se sabe si el documento alcanzo a llegar al SII: un envio quedo sin respuesta. "
+            "Reintente el envio; si llega, anulelo con una nota de credito."
+        )
+    sobre.estado = EstadoEnvio.ANULADO.value
+    sobre.glosa_sii = "Retirado antes de enviarse: se anulo uno de sus documentos."
+    sobre.proximo_intento = None
+    for d in session.scalars(select(Dte).where(Dte.envio_id == sobre.id)):
+        d.envio_id = None
+        d.glosa_sii = None
+    session.flush()
+
+
 def anular_dte(session: Session, dte_id: str, motivo: str, cliente_id: str) -> Dte:
     """Marca un DTE como ANULADO en el conector.
 
@@ -371,6 +395,15 @@ def anular_dte(session: Session, dte_id: str, motivo: str, cliente_id: str) -> D
     fila = session.get(Dte, dte_id)
     if fila is None or fila.cliente_id != cliente_id:
         raise NoEncontrado(f"No existe el DTE {dte_id}")
+    # Se bloquea contra el worker, en su mismo orden (sobre y despues documento): sin esto podria
+    # estar subiendolo al SII mientras aqui se anula.
+    envio_id = fila.envio_id
+    sobre = session.get(Envio, envio_id, with_for_update=True, populate_existing=True) if envio_id else None
+    session.refresh(fila, with_for_update=True)
+    if fila.estado == EstadoDte.ANULADO.value:
+        return fila
+    if fila.envio_id != envio_id and fila.estado == EstadoDte.ENCOLADO.value:
+        raise SolicitudInvalida("El documento se esta enviando al SII en este momento: reintente en unos minutos.")
     ya_en_el_sii = fila.estado in {EstadoDte.ENVIADO.value, EstadoDte.ACEPTADO.value, EstadoDte.REPARO.value}
     if ya_en_el_sii and fila.tipo_dte == 52:
         # Una guia no tiene monto que ajustar con una nota de credito: si la mercaderia no salio (o
@@ -386,6 +419,8 @@ def anular_dte(session: Session, dte_id: str, motivo: str, cliente_id: str) -> D
             "El documento ya esta en el SII: anulelo emitiendo una nota de credito (tipo 61) "
             "con Referencia CodRef=1 al folio original."
         )
+    if sobre is not None and fila.estado == EstadoDte.ENCOLADO.value:
+        _retirar_sobre(session, sobre)
     fila.estado = EstadoDte.ANULADO.value
     fila.glosa_sii = f"Anulado localmente: {motivo}"
     folios.anular_folio(session, fila.empresa_id, fila.tipo_dte, fila.folio, motivo)
