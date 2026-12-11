@@ -13,7 +13,7 @@ from conftest import emitir_dte
 from sii_conector.config import settings
 from sii_conector.models import Dte, EstadoDte, EstadoEnvio, Evento, Webhook
 from sii_conector.services import clientes as svc_clientes
-from sii_conector.services import sobres
+from sii_conector.services import estados, sobres
 from sii_toolkit.envio import ResultadoUpload
 
 
@@ -204,3 +204,59 @@ def test_consultar_un_documento_atascado_de_antes_devuelve_el_motivo_del_sobre(
 
     assert cuerpo["estado"] == EstadoDte.ENCOLADO.value
     assert cuerpo["glosa_sii"] == sobres.MOTIVO_SIMULADO
+
+
+def test_si_el_sii_se_niega_a_informar_el_estado_el_documento_lo_dice_una_vez(
+    db, cliente_a, venta, monkeypatch
+):
+    doc, sobre, responder = enviado(db, cliente_a, venta, monkeypatch)
+
+    responder("106", "Usuario sin permiso de envio")
+    estados.consultar_envio(db, sobre)
+    estados.consultar_envio(db, sobre)
+
+    assert doc.estado == EstadoDte.ENVIADO.value
+    assert "106: Usuario sin permiso de envio" in doc.glosa_sii
+    avisos = [a for a in avisos_de_documento(db) if a.evento == Evento.ENVIO_ERROR.value]
+    assert len(avisos) == 1
+    assert avisos[0].payload["estado"] == EstadoDte.ENVIADO.value
+    assert avisos[0].payload["track_id"] == "123"
+
+    # Corregido el permiso, el motivo desaparece y el documento sigue su curso.
+    responder("SOK", "Schema validado")
+    estados.consultar_envio(db, sobre)
+    assert doc.glosa_sii is None
+    responder("EPR", "Envio procesado")
+    estados.consultar_envio(db, sobre)
+    assert doc.estado == EstadoDte.ACEPTADO.value
+
+
+def test_un_token_vencido_al_consultar_se_renueva_sin_avisar(db, cliente_a, venta, monkeypatch):
+    doc, sobre, responder = enviado(db, cliente_a, venta, monkeypatch)
+    invalidados = []
+    monkeypatch.setattr(estados, "invalidar", lambda *_a: invalidados.append(1))
+
+    responder("002", "TOKEN INACTIVO")
+    estados.consultar_envio(db, sobre)
+
+    assert invalidados == [1]
+    assert doc.glosa_sii is None
+
+
+def enviado(db, inquilino, venta, monkeypatch):
+    """Un documento ya subido al SII y una forma de fijar qué responde el SII al consultarlo."""
+    monkeypatch.setattr(settings, "envio_habilitado", True)
+    monkeypatch.setattr(sobres, "obtener_token", lambda *_a, **_k: "token")
+    monkeypatch.setattr(estados, "obtener_token", lambda *_a, **_k: "token")
+    monkeypatch.setattr(sobres.envio_sii, "enviar_dte", lambda *_a, **_k: ResultadoUpload(
+        status="0", track_id="123", rut_sender=None, rut_company=None,
+        file=None, timestamp=None, detalle=[], xml=""))
+    con_webhook(db, inquilino)
+    doc = emitir(db, venta, cuantos=1)[0]
+    sobre = sobres.procesar_cola(db)["envios"][0]
+    db.refresh(doc)
+
+    def responder(estado, glosa):
+        monkeypatch.setattr(estados.envio_sii, "estado_envio",
+                            lambda *_a, **_k: {"ESTADO": estado, "GLOSA": glosa})
+    return doc, sobre, responder

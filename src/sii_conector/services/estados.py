@@ -33,8 +33,8 @@ from ..models import (
     Evento,
     EventoSii,
 )
-from . import limites, webhooks
-from .tokens import ambiente_de, obtener_token
+from . import limites, sobres, webhooks
+from .tokens import ambiente_de, invalidar, obtener_token
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +43,23 @@ EN_PROCESO = {"REC", "SOK", "CRT", "FOK", "PDR", "PRD"}
 ACEPTADOS = {"EPR", "LOK", "DOK"}
 CON_REPARO = {"RPR", "RLV"}
 RECHAZADOS = {"RSC", "RFR", "RCT", "RCH", "RCO", "RPT", "VOF"}
+# Codigos numericos: no son un estado del envio sino el SII negandose a informarlo.
+TOKEN_VENCIDO = {"001", "002", "003"}
+SIN_PERMISO = "106"
+
+
+def _es_error_de_consulta(estado: str) -> bool:
+    return estado.lstrip("-").isdigit()
+
+
+def _motivo_sin_estado(emp: Empresa, estado: str, glosa: str) -> str:
+    motivo = f"El SII recibió el envío pero no informa su estado ({estado}: {glosa or 'sin detalle'}). "
+    if estado == SIN_PERMISO:
+        return motivo + (
+            f"El firmante {emp.rut_envia} debe estar autorizado en el SII ({emp.ambiente}) para la "
+            f"empresa {emp.rut}."
+        )
+    return motivo + "Se seguirá consultando."
 
 
 def _int(valor: object) -> int:
@@ -141,6 +158,15 @@ def consultar_envio(session: Session, sobre: Envio) -> Envio:
     else:
         # En proceso (REC/SOK/CRT/FOK/PDR) o estado no catalogado: se reconsulta con backoff.
         sobre.proximo_intento = datetime.now(UTC) + timedelta(seconds=settings.intervalo_estados)
+        if estado in TOKEN_VENCIDO:
+            invalidar(session, emp, sobre.canal)
+        elif _es_error_de_consulta(estado):
+            # Sin esto el documento quedaba ENVIADO para siempre y el error solo se veia en la BD.
+            sobres.anotar(session, documentos, _motivo_sin_estado(emp, estado, glosa), sobre.track_id)
+        elif estado in EN_PROCESO and any(d.glosa_sii for d in documentos):
+            for d in documentos:
+                d.glosa_sii = None
+            aviso = Evento.DTE_ENVIADO.value
 
     session.flush()
     if aviso:

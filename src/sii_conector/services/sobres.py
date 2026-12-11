@@ -85,7 +85,8 @@ def motivo_no_enviado(sobre: Envio | None) -> str | None:
     return None
 
 
-def _anotar(session: Session, documentos: list[Dte], motivo: str) -> None:
+def anotar(session: Session, documentos: list[Dte], motivo: str,
+           track_id: str | None = None) -> None:
     """Deja el motivo en cada documento y le avisa al ERP, solo de los que no lo tenían ya.
 
     Antes el motivo quedaba únicamente en el sobre: el documento seguía ENCOLADO sin glosa y el ERP
@@ -97,13 +98,13 @@ def _anotar(session: Session, documentos: list[Dte], motivo: str) -> None:
         d.glosa_sii = motivo
     session.flush()
     if nuevos:
-        webhooks.avisar_documentos(session, nuevos, Evento.ENVIO_ERROR.value)
+        webhooks.avisar_documentos(session, nuevos, Evento.ENVIO_ERROR.value, track_id)
 
 
 def _anotar_sobre(session: Session, sobre: Envio) -> None:
     motivo = motivo_no_enviado(sobre)
     if motivo:
-        _anotar(session, list(session.scalars(select(Dte).where(Dte.envio_id == sobre.id))), motivo)
+        anotar(session, list(session.scalars(select(Dte).where(Dte.envio_id == sobre.id))), motivo)
 
 
 # --------------------------------------------------------------------- armado del sobre
@@ -328,7 +329,7 @@ def procesar_cola(session: Session, cliente_id: str | None = None) -> dict:
                 msg = f"empresa {emp.rut} canal {canal}: {exc.mensaje} {exc.detalle}"
                 resultado["errores"].append(msg)
                 log.error("no se pudo armar el sobre: %s", msg)
-                _anotar(session, documentos, f"Sobre invalido: {exc.mensaje}")
+                anotar(session, documentos, f"Sobre invalido: {exc.mensaje}")
                 break
             except Exception as exc:  # noqa: BLE001
                 # Cualquier otra falla al armar (un certificado que no carga, por ejemplo) se queda en
@@ -338,7 +339,7 @@ def procesar_cola(session: Session, cliente_id: str | None = None) -> dict:
                 msg = f"empresa {emp.rut} canal {canal}: {type(exc).__name__}: {exc}"
                 resultado["errores"].append(msg)
                 log.error("no se pudo armar el sobre: %s", msg)
-                _anotar(session, documentos,
+                anotar(session, documentos,
                         f"No se pudo armar el sobre para el SII: {exc}. Revise la configuración de la "
                         "empresa en el conector (certificado, resolución).")
                 break
