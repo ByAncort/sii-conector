@@ -21,7 +21,13 @@ from sqlalchemy.orm import Session
 
 from sii_toolkit.certificado import Certificado
 from sii_toolkit.config import SIIDTE_NS
-from sii_toolkit.dte import TIPOS_BOLETA, construir_dte, construir_envio_boleta, serializar
+from sii_toolkit.dte import (
+    TIPOS_BOLETA,
+    construir_dte,
+    construir_envio_boleta,
+    refirmar_dte,
+    serializar,
+)
 from sii_toolkit.firma import verificar
 from sii_toolkit.ted import verificar_ted
 from sii_toolkit.validar import chequeos_previos, validar
@@ -359,6 +365,50 @@ def _verificar_localmente(dte_el: etree._Element, xml: bytes, emp: Empresa, cert
         esquema = "DTE_v10.xsd"
     if not ok:
         raise ErrorValidacionSii(f"El documento no valida contra {esquema}", errores[:10])
+
+
+def reenviar_rechazado(session: Session, dte_id: str, cliente_id: str) -> Dte:
+    """Vuelve a firmar un DTE rechazado por el SII y lo encola en un sobre nuevo, con el MISMO folio.
+
+    Un documento rechazado no quedo registrado en el SII, asi que su folio sigue sin usarse. Solo
+    cambia la firma: si el rechazo fue por el contenido (montos, receptor), reenviarlo no lo arregla.
+    """
+    fila = session.get(Dte, dte_id, with_for_update=True, populate_existing=True)
+    if fila is None or fila.cliente_id != cliente_id:
+        raise NoEncontrado(f"No existe el DTE {dte_id}")
+    if fila.estado != EstadoDte.RECHAZADO.value:
+        raise SolicitudInvalida(
+            f"Solo se reenvia un documento rechazado por el SII; este esta {fila.estado}."
+        )
+    if fila.estado_sii == "RPT":
+        # Sobre repetido: el original pudo haber sido aceptado.
+        raise SolicitudInvalida("El SII rechazo el sobre por repetido: revise el envio original.")
+    if fila.tipo_dte == 33 and not fila.mnt_neto:
+        raise SolicitudInvalida(
+            "Es una factura afecta (33) sin ningun monto afecto a IVA: el SII la volveria a rechazar. "
+            "Emita un documento nuevo con IVA, o una factura exenta (34)."
+        )
+    emp = session.get(Empresa, fila.empresa_id)
+    cert = certificado_de(emp)
+    dte_el = refirmar_dte(fila.xml, cert)
+    xml = serializar(dte_el)
+    _verificar_localmente(dte_el, xml, emp, cert)
+
+    session.add(EventoSii(cliente_id=fila.cliente_id, dte_id=fila.id, envio_id=fila.envio_id,
+                          fuente="reenvio", estado=fila.estado_sii, glosa=fila.glosa_sii,
+                          detalle={"hash_anterior": fila.hash_documento}))
+    fila.xml = xml
+    fila.hash_documento = sha256_hex(xml)
+    fila.firma_b64 = "".join(
+        dte_el.findtext(".//{http://www.w3.org/2000/09/xmldsig#}SignatureValue").split()
+    )
+    fila.estado = EstadoDte.ENCOLADO.value
+    fila.estado_sii = None
+    fila.glosa_sii = None
+    fila.envio_id = None
+    session.flush()
+    log.info("reenvio tipo=%s folio=%s empresa=%s", fila.tipo_dte, fila.folio, emp.rut)
+    return fila
 
 
 def _retirar_sobre(session: Session, sobre: Envio) -> None:

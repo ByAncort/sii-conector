@@ -174,6 +174,15 @@ def ted_xml(dte_id: str, db: DbSession, cliente: ClienteActual) -> Response:
     return Response(content=fila.ted, media_type="application/xml")
 
 
+@router.post("/{dte_id}/reenviar", response_model=DteOut)
+def reenviar(dte_id: str, db: DbSession, cliente: ClienteEmisor) -> DteOut:
+    """Vuelve a firmar y encolar un documento RECHAZADO por el SII, con el mismo folio."""
+    fila = emision.reenviar_rechazado(db, dte_id, cliente.id)
+    db.commit()
+    db.refresh(fila)
+    return dte_out(db, fila)
+
+
 @router.post("/{dte_id}/anular", response_model=DteOut)
 def anular(
     dte_id: str,

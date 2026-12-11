@@ -8,7 +8,8 @@ Honestidad sobre el alcance: `QueryEstUp` informa el estado del **sobre**. Un `E
 procesado) con rechazados > 0 no dice cuales documentos fallaron; eso llega por el correo de
 diagnostico del SII o se consulta documento por documento con QueryEstDte. Por eso:
   - sobre EPR sin rechazados ni reparos -> sus DTE pasan a ACEPTADO
-  - sobre EPR con rechazados/reparos    -> el sobre queda en REPARO y sus DTE siguen en ENVIADO
+  - sobre EPR con TODOS rechazados      -> sus DTE pasan a RECHAZADO (no hay ambiguedad)
+  - otro EPR con rechazados/reparos     -> el sobre queda en REPARO y sus DTE siguen en ENVIADO
     con una glosa que pide revisar el detalle. Nunca se marca ACEPTADO lo que el SII no confirmo.
 """
 from __future__ import annotations
@@ -128,6 +129,18 @@ def consultar_envio(session: Session, sobre: Envio) -> Envio:
             d.estado_sii = estado
             d.glosa_sii = glosa
         aviso = Evento.DTE_ACEPTADO.value
+    elif estado in ACEPTADOS and rechazados >= sobre.nro_documentos and not aceptados and not reparos:
+        # Todos rechazados: no hay que adivinar cual. Quedaban ENVIADO para siempre, sin salida.
+        sobre.estado = EstadoEnvio.RECHAZADO.value
+        for d in documentos:
+            d.estado = EstadoDte.RECHAZADO.value
+            d.estado_sii = estado
+            d.glosa_sii = (
+                "El SII rechazo el documento. El motivo exacto llega en el correo de diagnostico del "
+                "SII. Corregida la causa, puede reenviarlo con el mismo folio."
+            )
+        aviso = Evento.DTE_RECHAZADO.value
+        limites.contar_rechazo_sii(session, sobre.cliente_id, len(documentos))
     elif estado in ACEPTADOS:
         sobre.estado = EstadoEnvio.REPARO.value
         for d in documentos:
@@ -151,7 +164,7 @@ def consultar_envio(session: Session, sobre: Envio) -> Envio:
             d.estado = EstadoDte.RECHAZADO.value
             d.estado_sii = estado
             d.glosa_sii = (
-                f"{glosa} | El folio NO se reutiliza: emita un documento nuevo con folio nuevo."
+                f"{glosa} | Corregida la causa, puede reenviarlo con el mismo folio."
             )
         aviso = Evento.DTE_RECHAZADO.value
         limites.contar_rechazo_sii(session, sobre.cliente_id, len(documentos))

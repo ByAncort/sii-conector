@@ -69,7 +69,7 @@ class EstadoDte(enum.StrEnum):
     ENVIADO = "ENVIADO"        # dentro de un sobre con TRACKID
     ACEPTADO = "ACEPTADO"      # el SII lo acepto (EPR sin reparos / DOK)
     REPARO = "REPARO"          # aceptado con reparos (RPR / RLV)
-    RECHAZADO = "RECHAZADO"    # rechazado: exige nueva emision con folio nuevo
+    RECHAZADO = "RECHAZADO"    # rechazado: se puede refirmar y reenviar con el mismo folio
     ANULADO = "ANULADO"        # anulado por nota de credito
 
 

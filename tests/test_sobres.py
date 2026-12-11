@@ -1,6 +1,8 @@
 """Cola de envio: armado del sobre, agrupacion, validacion XSD y firmas dentro del sobre."""
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import emitir_dte
 from lxml import etree
@@ -10,6 +12,7 @@ from sii_conector.errors import ErrorSii
 from sii_conector.models import Dte, EstadoDte, EstadoEnvio
 from sii_conector.services import sobres
 from sii_toolkit.config import SIIDTE_NS
+from sii_toolkit.dte import aislar_dte
 from sii_toolkit.firma import verificar
 from sii_toolkit.validar import chequeos_previos, validar
 
@@ -57,14 +60,15 @@ def test_sobre_cumple_formato_y_xsd(db, empresa, venta):
 
 
 def test_firmas_de_cada_dte_siguen_validas_dentro_del_sobre(db, empresa, venta):
-    """La trampa clasica: el DTE valida aislado pero su firma se rompe dentro del sobre."""
+    """El SII valida cada DTE como documento propio: extraido del sobre y sin el xsi del EnvioDTE."""
     emitir_varios(db, venta, 2)
     sobre = sobres.procesar_cola(db)["envios"][0]
     raiz = etree.fromstring(sobre.xml)
 
     dtes = raiz.findall(f"{NS}SetDTE/{NS}DTE")
     assert len(dtes) == 2
-    for dte in dtes:
+    for dte in map(aislar_dte, dtes):
+        assert "xsi" not in dte.nsmap
         documento = dte.find(NS + "Documento")
         ok, msg = verificar(dte.find(DSIG + "Signature"), documento)
         assert ok, f"firma del DTE {documento.get('ID')} invalida dentro del sobre: {msg}"
@@ -72,6 +76,18 @@ def test_firmas_de_cada_dte_siguen_validas_dentro_del_sobre(db, empresa, venta):
     setdte = raiz.find(NS + "SetDTE")
     ok, msg = verificar(raiz.find(DSIG + "Signature"), setdte)
     assert ok, f"firma del sobre invalida: {msg}"
+
+
+def test_cada_dte_valida_con_los_bytes_exactos_del_sobre(db, empresa, venta):
+    """DTE-3-505: el <DTE> copiado tal cual del sobre, sin heredar nada de el, tiene que validar."""
+    emitir_varios(db, venta, 2)
+    sobre = sobres.procesar_cola(db)["envios"][0]
+    crudos = re.findall(rb"<DTE[ >].*?</DTE>", sobre.xml, re.S)
+    assert len(crudos) == 2
+    for crudo in crudos:
+        dte = etree.fromstring(b'<?xml version="1.0" encoding="ISO-8859-1"?>' + crudo)
+        ok, msg = verificar(dte.find(DSIG + "Signature"), dte.find(NS + "Documento"))
+        assert ok, msg
 
 
 def test_caratula_declara_los_subtotales(db, empresa, venta):

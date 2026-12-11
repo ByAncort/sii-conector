@@ -111,9 +111,9 @@ def _anotar_sobre(session: Session, sobre: Envio) -> None:
 def armar_sobre(session: Session, emp: Empresa, canal: str, documentos: list[Dte]) -> Envio:
     """Construye y firma el sobre (EnvioDTE / EnvioBOLETA) con los DTE ya firmados.
 
-    Los `<DTE>` se re-parsean desde los bytes guardados: nunca se regeneran. Por eso el toolkit
-    declara `xmlns:xsi` en el propio `<DTE>`, y la firma de cada documento sigue validando dentro
-    del sobre.
+    Los `<DTE>` se re-parsean desde los bytes guardados: nunca se regeneran. El toolkit
+    firma cada `<DTE>` como documento independiente (sin `xmlns:xsi`), que es como se valida al
+    extraerlo del sobre.
     """
     if not documentos:
         raise ValueError("No hay documentos para armar el sobre")

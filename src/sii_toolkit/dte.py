@@ -253,12 +253,13 @@ def construir_documento(doc: dict) -> tuple[etree._Element, dict, list[dict]]:
 def construir_dte(doc: dict, caf: CAF, cert: Certificado, timestamp: str | None = None) -> etree._Element:
     """Construye <DTE version="1.0"> = <Documento> (+TED) + <Signature> firmado con el certificado.
 
-    Se declara xmlns:xsi en el propio <DTE> para que la canonicalización de <Documento> sea idéntica
-    tanto en el DTE aislado como dentro de <EnvioDTE> (que declara xsi en el root). Si no se hace,
-    la firma del DTE deja de validar al insertarlo en el sobre (error clásico "RFR / firma inválida").
+    El <DTE> se firma como documento INDEPENDIENTE: solo con xmlns="http://www.sii.cl/SiiDte" en
+    ámbito, SIN xmlns:xsi. El SII acepta el sobre (EPR) pero rechaza el documento con "DTE-3-505 Firma
+    DTE Incorrecta" si el <DTE>, extraído del sobre, no lleva exactamente los namespaces con que se
+    firmó: por eso serializar() repone su xmlns. Para verificarlo hay que aislarlo: ver aislar_dte().
     """
     ts = timestamp or datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-    dte = etree.Element(NS + "DTE", version="1.0", nsmap={None: SIIDTE_NS, "xsi": XSI_NS})
+    dte = etree.Element(NS + "DTE", version="1.0", nsmap={None: SIIDTE_NS})
     documento, totales, detalle = construir_documento(doc)
     dte.append(documento)
     # Indentación legible ANTES de timbrar/firmar (la firma cubre el whitespace del Documento).
@@ -281,6 +282,23 @@ def construir_dte(doc: dict, caf: CAF, cert: Certificado, timestamp: str | None 
     ted.tail = "\n    "
     tmst = _sub(documento, "TmstFirma", ts)
     tmst.tail = "\n  "
+    firmar_por_id(parent=dte, referenced=documento, ref_id=documento.get("ID"), cert=cert)
+    return dte
+
+
+def aislar_dte(dte: etree._Element | bytes) -> etree._Element:
+    """Copia de un <DTE> como documento independiente, sin el xmlns:xsi heredado del sobre."""
+    xml = etree.tostring(dte, with_tail=False) if isinstance(dte, etree._Element) else dte
+    return etree.fromstring(xml.replace(f' xmlns:xsi="{XSI_NS}"'.encode("ascii"), b"", 1))
+
+
+def refirmar_dte(xml: bytes, cert: Certificado, timestamp: str | None = None) -> etree._Element:
+    """Vuelve a firmar un <DTE> ya timbrado: mismo folio, contenido y TED; nueva firma y TmstFirma."""
+    dte = aislar_dte(xml)
+    for firma in dte.findall("{http://www.w3.org/2000/09/xmldsig#}Signature"):
+        dte.remove(firma)
+    documento = dte.find(NS + "Documento")
+    documento.find(NS + "TmstFirma").text = timestamp or datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     firmar_por_id(parent=dte, referenced=documento, ref_id=documento.get("ID"), cert=cert)
     return dte
 
@@ -338,5 +356,8 @@ def construir_envio_boleta(dtes: list[etree._Element], caratula: dict, cert: Cer
 def serializar(root: etree._Element) -> bytes:
     """XML final en ISO-8859-1 con declaración (primera línea) y root en la segunda, como exige el SII."""
     xml = etree.tostring(root, encoding=ENCODING, xml_declaration=False, pretty_print=False)
+    # lxml quita de cada <DTE> el xmlns que ya declara el sobre, pero el DTE se firmó con él. Reponerlo
+    # no altera la firma del sobre: la canonicalización descarta las declaraciones redundantes.
+    xml = xml.replace(b'<DTE version="1.0">', f'<DTE xmlns="{SIIDTE_NS}" version="1.0">'.encode("ascii"))
     # lxml escribe la declaración con comillas simples; el SII muestra siempre comillas dobles.
     return b'<?xml version="1.0" encoding="ISO-8859-1"?>' + b"\n" + xml
