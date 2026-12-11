@@ -23,7 +23,7 @@ from sii_toolkit.dte import construir_envio_boleta, construir_envio_dte, seriali
 from sii_toolkit.validar import chequeos_previos, validar
 
 from ..config import settings
-from ..errors import ErrorSii, ErrorValidacionSii, NoEncontrado
+from ..errors import ErrorConector, ErrorSii, ErrorValidacionSii, NoEncontrado, SolicitudInvalida
 from ..models import (
     Canal,
     Dte,
@@ -200,7 +200,10 @@ def despachar(session: Session, sobre: Envio) -> Envio:
             if res.status == "99":         # envio repetido: el SII ya lo tenia
                 ok = True
     except Exception as exc:  # noqa: BLE001
-        return _fallar(session, sobre, f"{type(exc).__name__}: {exc}")
+        # Un error del conector (token, certificado) ocurre antes de subir nada; cualquier otro pudo
+        # cortar la subida a medias.
+        return _fallar(session, sobre, f"{type(exc).__name__}: {exc}",
+                       incierto=not isinstance(exc, ErrorConector))
 
     sobre.estado_sii = estado_sii
     sobre.glosa_sii = glosa
@@ -225,14 +228,14 @@ def despachar(session: Session, sobre: Envio) -> Envio:
     return sobre
 
 
-def _fallar(session: Session, sobre: Envio, motivo: str) -> Envio:
+def _fallar(session: Session, sobre: Envio, motivo: str, incierto: bool = False) -> Envio:
     agotado = sobre.intentos >= settings.reintentos_max
     sobre.estado = EstadoEnvio.ERROR.value if agotado else EstadoEnvio.PENDIENTE.value
     sobre.glosa_sii = motivo
     sobre.proximo_intento = None if agotado else _backoff(sobre.intentos)
     _registrar(session, envio_id=sobre.id, cliente_id=sobre.cliente_id, fuente="upload",
                estado=sobre.estado, glosa=motivo,
-               detalle={"intento": sobre.intentos, "agotado": agotado})
+               detalle={"intento": sobre.intentos, "agotado": agotado, "incierto": incierto})
     session.flush()
     _anotar_sobre(session, sobre)
     log.warning("sobre %s intento %s fallo: %s", sobre.id, sobre.intentos, motivo)
@@ -280,7 +283,8 @@ def procesar_cola(session: Session, cliente_id: str | None = None) -> dict:
     q = select(Envio).where(Envio.estado.in_(estados_reintentables), Envio.track_id.is_(None))
     if cliente_id:
         q = q.where(Envio.cliente_id == cliente_id)
-    for sobre in session.scalars(q):
+    # Bloqueados hasta el commit: nadie puede anular un documento mientras su sobre se sube.
+    for sobre in list(session.scalars(q.with_for_update(skip_locked=True))):
         if sobre.proximo_intento and sobre.proximo_intento.replace(tzinfo=UTC) > ahora:
             continue
         despachar(session, sobre)
@@ -316,6 +320,7 @@ def procesar_cola(session: Session, cliente_id: str | None = None) -> dict:
                     )
                     .order_by(Dte.tipo_dte, Dte.folio)
                     .limit(tope)
+                    .with_for_update(skip_locked=True)
                 )
             )
             if not documentos:
@@ -354,9 +359,11 @@ def procesar_cola(session: Session, cliente_id: str | None = None) -> dict:
 
 
 def reintentar(session: Session, envio_id: str, cliente_id: str) -> Envio:
-    sobre = session.get(Envio, envio_id)
+    sobre = session.get(Envio, envio_id, with_for_update=True, populate_existing=True)
     if sobre is None or sobre.cliente_id != cliente_id:
         raise NoEncontrado(f"No existe el envio {envio_id}")
+    if sobre.estado == EstadoEnvio.ANULADO.value:
+        raise SolicitudInvalida(f"El envio {envio_id} se retiro de la cola: sus documentos van en otro.")
     if sobre.track_id:
         raise ErrorSii(
             f"El envio {envio_id} ya tiene TRACKID {sobre.track_id}: reenviarlo produciria "
