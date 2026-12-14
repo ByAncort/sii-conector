@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from . import __version__
-from .api import clientes, consultas, dte, empresas, envios, salud
+from .api import clientes, compras, consultas, dte, empresas, envios, salud
 from .config import settings
 from .db import crear_tablas
 from .errors import ErrorConector, LimiteDeTasa
@@ -117,8 +117,9 @@ def create_app() -> FastAPI:
 
     app.include_router(clientes.admin)
     app.include_router(clientes.cuenta)
-    for modulo in (empresas, dte, envios, consultas, salud):
+    for modulo in (empresas, dte, envios, consultas, compras, salud):
         app.include_router(modulo.router)
+    app.include_router(compras.router_ventas)
 
     return app
 

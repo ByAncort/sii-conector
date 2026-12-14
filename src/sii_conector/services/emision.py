@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from sii_toolkit.certificado import Certificado
 from sii_toolkit.config import SIIDTE_NS
 from sii_toolkit.dte import (
+    CODIGO_IVA_RETENIDO_TOTAL,
     TIPOS_BOLETA,
     construir_dte,
     construir_envio_boleta,
@@ -176,6 +177,9 @@ def _detalle_sii(datos: EmitirDteIn) -> list[dict]:
             d["DescuentoMonto"] = ln.descuento_monto
         if ln.recargo_monto:
             d["RecargoMonto"] = ln.recargo_monto
+        if datos.retencion_iva == "total" and not ln.exento:
+            # Factura de compra: el comprador retiene el IVA de la linea (codigo 15).
+            d["CodImpAdic"] = CODIGO_IVA_RETENIDO_TOTAL
         if ln.monto is not None:
             d["MontoItem"] = ln.monto
         out.append(d)

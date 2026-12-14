@@ -40,8 +40,11 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-def obtener_token(session: Session, emp: Empresa, canal: str = Canal.DTE.value) -> str:
-    amb = ambiente_de(emp)
+def obtener_token(session: Session, emp: Empresa, canal: str = Canal.DTE.value,
+                  amb: Ambiente | None = None) -> str:
+    """Token del firmante de la empresa. `amb` fuerza el ambiente: el RCV, por ejemplo, solo existe
+    en produccion aunque la empresa todavia este certificando."""
+    amb = amb or ambiente_de(emp)
     ahora = datetime.now(UTC)
 
     fila = session.scalar(
@@ -77,11 +80,12 @@ def obtener_token(session: Session, emp: Empresa, canal: str = Canal.DTE.value) 
     return token
 
 
-def invalidar(session: Session, emp: Empresa, canal: str = Canal.DTE.value) -> None:
+def invalidar(session: Session, emp: Empresa, canal: str = Canal.DTE.value,
+              amb: Ambiente | None = None) -> None:
     """Se llama cuando el SII responde STATUS 5 (no autenticado): fuerza una semilla nueva."""
     fila = session.scalar(
         select(TokenSii).where(
-            TokenSii.ambiente == emp.ambiente,
+            TokenSii.ambiente == (amb.nombre if amb else emp.ambiente),
             TokenSii.canal == canal,
             TokenSii.rut_firmante == emp.rut_envia,
         )

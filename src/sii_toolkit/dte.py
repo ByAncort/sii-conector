@@ -74,6 +74,8 @@ ORDEN_REFERENCIA = ["NroLinRef", "TpoDocRef", "IndGlobal", "FolioRef", "RUTOtr",
 ORDEN_REFERENCIA_BOLETA = ["NroLinRef", "TpoDocRef", "FolioRef", "CodRef", "RazonRef", "CodVndor", "CodCaja"]
 
 TIPOS_BOLETA = {39, 41}
+# Retención total del IVA (factura de compra 46, cambio de sujeto): CodImpAdic / TipoImp 15.
+CODIGO_IVA_RETENIDO_TOTAL = 15
 TIPOS_EXENTOS = {34, 41}
 
 
@@ -154,8 +156,27 @@ def calcular_totales(detalle: list[dict], tipo_dte: int, tasa_iva: Decimal = TAS
     if exento:
         tot["MntExe"] = _round(exento)
     tot["MntTotal"] = tot.get("MntNeto", 0) + tot.get("IVA", 0) + tot.get("MntExe", 0)
+    retenido = _iva_retenido(detalle, tasa_iva, tot)
+    if retenido:
+        # Factura de compra (46) con retención total: el comprador entera el IVA en el F29, así que
+        # se informa como impuesto retenido (código 15) y no forma parte de lo que se le paga al
+        # vendedor: MntTotal = neto + exento.
+        tot["ImptoReten"] = {"TipoImp": CODIGO_IVA_RETENIDO_TOTAL, "TasaImp": str(tasa_iva), "MontoImp": retenido}
+        tot["MntTotal"] -= retenido
     # Orden final según XSD
     return {k: tot[k] for k in ORDEN_TOTALES if k in tot}
+
+
+def _iva_retenido(detalle: list[dict], tasa_iva: Decimal, tot: dict) -> int:
+    """IVA de las líneas con CodImpAdic 15 (retención total). Si son todas las afectas, es el IVA."""
+    base = sum((Decimal(str(it["MontoItem"])) for it in detalle
+                if str(it.get("CodImpAdic", "")) == str(CODIGO_IVA_RETENIDO_TOTAL)
+                and str(it.get("IndExe", "")) != "1"), Decimal(0))
+    if not base:
+        return 0
+    if _round(base) == tot.get("MntNeto"):
+        return tot.get("IVA", 0)
+    return _round(base * tasa_iva / 100)
 
 
 def _completar_detalle(detalle: list[dict]) -> list[dict]:
@@ -201,7 +222,7 @@ def construir_documento(doc: dict) -> tuple[etree._Element, dict, list[dict]]:
             iddoc_data[k] = doc[k]
     if es_boleta:
         iddoc_data.setdefault("IndServicio", 3)  # 3 = boleta de venta y servicios
-    elif tipo in (33, 34, 43) and "FmaPago" not in iddoc_data:
+    elif tipo in (33, 34, 43, 46) and "FmaPago" not in iddoc_data:
         iddoc_data["FmaPago"] = 2  # el SII asume 2 (crédito) si no viene; mejor explicitarlo
     _emit_ordenado(_sub(enc, "IdDoc"), iddoc_data, ORDEN_IDDOC_BOLETA if es_boleta else ORDEN_IDDOC)
 

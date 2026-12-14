@@ -14,7 +14,7 @@ from sii_toolkit.envio import dv_rut, split_rut
 
 Rut = Annotated[str, Field(min_length=3, max_length=12, examples=["76000000-0"])]
 
-TIPOS_SOPORTADOS = {33, 34, 39, 41, 52, 56, 61}
+TIPOS_SOPORTADOS = {33, 34, 39, 41, 46, 52, 56, 61}
 
 
 def normalizar_rut(valor: str) -> str:
@@ -279,7 +279,7 @@ class TransporteIn(_Base):
 
 class EmitirDteIn(_Base):
     empresa_rut: Rut
-    tipo_dte: int = Field(description="33 factura, 34 exenta, 39 boleta, 52 guia, 56 ND, 61 NC")
+    tipo_dte: int = Field(description="33 factura, 34 exenta, 39 boleta, 46 factura de compra, 52 guia, 56 ND, 61 NC")
     receptor: ReceptorIn
     detalle: list[LineaIn] = Field(min_length=1, max_length=60)
 
@@ -291,6 +291,10 @@ class EmitirDteIn(_Base):
     tipo_despacho: int | None = Field(default=None, description="Guias (52): TipoDespacho")
     indicador_traslado: int | None = Field(default=None, description="Guias (52): IndTraslado")
     origen: OrigenIn | None = Field(default=None, description="Origen efectivo si no es la direccion de la empresa")
+    retencion_iva: Literal["total", "ninguna"] | None = Field(
+        default=None,
+        description="Factura de compra (46): 'total' retiene todo el IVA (CodImpAdic 15). Por omision, total.",
+    )
     transporte: TransporteIn | None = Field(default=None, description="Datos del traslado (Res. 144/2026)")
 
     idempotency_key: str | None = Field(
@@ -320,6 +324,10 @@ class EmitirDteIn(_Base):
                 "Las notas de credito/debito (56/61) exigen al menos una Referencia "
                 "al documento corregido"
             )
+        if self.retencion_iva is not None and self.tipo_dte != 46:
+            raise ValueError("La retencion de IVA solo aplica a la factura de compra (46)")
+        if self.tipo_dte == 46 and self.retencion_iva is None:
+            self.retencion_iva = "total"
         if self.tipo_dte == 34 and any(not ln.exento for ln in self.detalle):
             # El documento completo es exento: se fuerza, no se rechaza.
             for ln in self.detalle:
@@ -415,6 +423,36 @@ class LibroGuiasIn(_Base):
     @classmethod
     def _rut(cls, v: str) -> str:
         return normalizar_rut(v)
+
+
+# --------------------------------------------------------------------- compras
+class RcvComprasIn(_Base):
+    empresa_rut: Rut
+    periodo: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="Periodo tributario AAAA-MM")
+
+    @field_validator("empresa_rut")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        return normalizar_rut(v)
+
+
+class DocumentoRecibidoIn(_Base):
+    empresa_rut: Rut
+    rut_emisor: Rut = Field(description="RUT del proveedor que emitio el documento")
+    tipo_dte: int
+    folio: int = Field(ge=1)
+    ambiente: Literal["certificacion", "produccion"] | None = Field(
+        default=None, description="Por omision produccion: las compras reales solo existen alli")
+
+    @field_validator("empresa_rut", "rut_emisor")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        return normalizar_rut(v)
+
+
+class AccionCompraIn(DocumentoRecibidoIn):
+    accion: Literal["ACD", "RCD", "ERM", "RFP", "RFT"] = Field(
+        description="ACD acepta, RCD reclama contenido, ERM recibo de mercaderias, RFP/RFT falta parcial/total")
 
 
 # --------------------------------------------------------------------- salud
