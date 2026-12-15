@@ -293,7 +293,8 @@ class EmitirDteIn(_Base):
     origen: OrigenIn | None = Field(default=None, description="Origen efectivo si no es la direccion de la empresa")
     retencion_iva: Literal["total", "ninguna"] | None = Field(
         default=None,
-        description="Factura de compra (46): 'total' retiene todo el IVA (CodImpAdic 15). Por omision, total.",
+        description="Factura de compra (46) y sus notas (56, 61): 'total' retiene todo el IVA (CodImpAdic 15). "
+                    "En la 46, por omision, total.",
     )
     transporte: TransporteIn | None = Field(default=None, description="Datos del traslado (Res. 144/2026)")
 
@@ -324,8 +325,10 @@ class EmitirDteIn(_Base):
                 "Las notas de credito/debito (56/61) exigen al menos una Referencia "
                 "al documento corregido"
             )
-        if self.retencion_iva is not None and self.tipo_dte != 46:
-            raise ValueError("La retencion de IVA solo aplica a la factura de compra (46)")
+        if self.retencion_iva is not None and self.tipo_dte not in (46, 56, 61):
+            # Las notas que ajustan una factura de compra (46) las emite el mismo comprador y llevan
+            # la misma retencion del IVA.
+            raise ValueError("La retencion de IVA solo aplica a la factura de compra (46) y a sus notas (56, 61)")
         if self.tipo_dte == 46 and self.retencion_iva is None:
             self.retencion_iva = "total"
         if self.tipo_dte == 34 and any(not ln.exento for ln in self.detalle):
@@ -423,6 +426,83 @@ class LibroGuiasIn(_Base):
     @classmethod
     def _rut(cls, v: str) -> str:
         return normalizar_rut(v)
+
+
+class DocumentoLibroIn(_Base):
+    tipo_dte: int = Field(ge=1, le=999)
+    folio: int = Field(ge=1, lt=10**10)
+
+
+class LibroVentasIn(LibroGuiasIn):
+    documentos: list[DocumentoLibroIn] | None = Field(
+        default=None, max_length=5000,
+        description="Solo estos documentos, en este orden (el set de pruebas). Vacío: todos los del período")
+
+
+class IvaNoRecIn(_Base):
+    codigo: int = Field(description="CodIVANoRec: 1 compras destinadas a operaciones exentas, 2 facturas de "
+                                    "proveedores registradas fuera de plazo, 3 gastos rechazados, "
+                                    "4 entregas gratuitas recibidas, 9 otros")
+    monto: int = Field(ge=0)
+
+    @field_validator("codigo")
+    @classmethod
+    def _codigo(cls, v: int) -> int:
+        if v not in (1, 2, 3, 4, 9):
+            raise ValueError("CodIVANoRec admite 1, 2, 3, 4 o 9")
+        return v
+
+
+class OtroImpuestoIn(_Base):
+    codigo: int = Field(ge=1, le=999, description="CodImp; 15 es IVA retenido total")
+    tasa: float | None = Field(default=None, ge=0, le=100)
+    monto: int = Field(ge=0)
+
+
+class DetalleCompraIn(_Base):
+    """Un documento recibido, tal como va en el libro de compras."""
+    tipo_doc: int = Field(ge=1, le=999, description="30 factura, 33 factura electrónica, 46 factura de compra, "
+                                                    "60 nota de crédito, 61 nota de crédito electrónica...")
+    folio: int = Field(ge=1, lt=10**10)
+    fecha: date
+    rut: Rut = Field(description="RUT del emisor del documento (del receptor en una factura de compra)")
+    razon_social: str | None = Field(default=None, max_length=50)
+    tasa_iva: float | None = Field(default=None, ge=0, le=100)
+    monto_exento: int | None = Field(default=None, ge=0)
+    monto_neto: int | None = Field(default=None, ge=0)
+    iva: int | None = Field(default=None, ge=0, description="IVA recuperable")
+    iva_no_recuperable: list[IvaNoRecIn] = Field(default_factory=list, max_length=5)
+    iva_uso_comun: int | None = Field(default=None, ge=0)
+    otros_impuestos: list[OtroImpuestoIn] = Field(default_factory=list, max_length=20)
+    iva_retenido_total: int | None = Field(default=None, ge=0)
+    monto_total: int | None = Field(default=None, description="Si no viene se calcula")
+    tipo_doc_ref: int | None = Field(default=None, ge=1, le=999)
+    folio_ref: int | None = Field(default=None, ge=1, lt=10**10)
+
+    @field_validator("rut")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        return normalizar_rut(v)
+
+    def a_libro(self) -> dict:
+        return {
+            "TpoDoc": self.tipo_doc, "NroDoc": self.folio,
+            "TasaImp": self.tasa_iva if self.tasa_iva is not None else (19 if self.monto_neto else None),
+            "FchDoc": self.fecha.isoformat(), "RUTDoc": self.rut, "RznSoc": self.razon_social,
+            "TpoDocRef": self.tipo_doc_ref, "FolioDocRef": self.folio_ref,
+            "MntExe": self.monto_exento or None, "MntNeto": self.monto_neto or None, "MntIVA": self.iva or None,
+            "IVANoRec": [{"CodIVANoRec": x.codigo, "MntIVANoRec": x.monto} for x in self.iva_no_recuperable],
+            "IVAUsoComun": self.iva_uso_comun or None,
+            "OtrosImp": [{"CodImp": x.codigo, "TasaImp": x.tasa, "MntImp": x.monto} for x in self.otros_impuestos],
+            "IVARetTotal": self.iva_retenido_total or None,
+            "MntTotal": self.monto_total,
+        }
+
+
+class LibroComprasIn(LibroGuiasIn):
+    fct_prop: float | None = Field(default=None, gt=0, lt=100,
+                                   description="Factor de proporcionalidad del IVA de uso común (0.60)")
+    detalles: list[DetalleCompraIn] = Field(min_length=1, max_length=5000)
 
 
 # --------------------------------------------------------------------- compras

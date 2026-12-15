@@ -131,6 +131,154 @@ def construir_libro_guia(caratula: dict, resumen: dict, detalles: list[dict], ce
     return _finalizar(root, env, cert)
 
 
+# ------------------------------------------------------------------ Libro de Compras y Ventas (IECV)
+ORDEN_CV_DETALLE = ("TpoDoc", "Emisor", "IndFactCompra", "NroDoc", "Anulado", "Operacion", "TpoImp", "TasaImp",
+                    "NumInt", "IndServicio", "IndSinCosto", "FchDoc", "CdgSIISucur", "RUTDoc", "RznSoc",
+                    "TpoDocRef", "FolioDocRef", "MntExe", "MntNeto", "MntIVA", "MntActivoFijo",
+                    "MntIVAActivoFijo", "IVANoRec", "IVAUsoComun", "IVAFueraPlazo", "IVAPropio", "IVATerceros",
+                    "Ley18211", "OtrosImp", "MntSinCred", "IVARetTotal", "IVARetParcial", "CredEC", "DepEnvase",
+                    "MntTotal", "IVANoRetenido", "MntNoFact", "MntPeriodo")
+
+
+def _entero(v) -> int:
+    return int(v or 0)
+
+
+def monto_total_cv(d: dict) -> int:
+    """MntTotal de una línea del libro cuando no viene: exento + neto + IVA (recuperable, de uso común
+    y no recuperable) + otros impuestos que no son retenciones de IVA, menos el IVA retenido."""
+    otros = sum(_entero(o.get("MntImp")) for o in d.get("OtrosImp") or [] if int(o["CodImp"]) not in (15,))
+    return (_entero(d.get("MntExe")) + _entero(d.get("MntNeto")) + _entero(d.get("MntIVA"))
+            + _entero(d.get("IVAUsoComun")) + sum(_entero(x.get("MntIVANoRec")) for x in d.get("IVANoRec") or [])
+            + otros - _entero(d.get("IVARetTotal")) - _entero(d.get("IVARetParcial")))
+
+
+def totales_cv(detalles: list[dict], fct_prop: float | None = None) -> list[dict]:
+    """Resumen del período por tipo de documento (TotalesPeriodo), calculado del detalle."""
+    por_tipo: dict[int, dict] = {}
+    for d in detalles:
+        t = por_tipo.setdefault(int(d["TpoDoc"]), {
+            "TpoDoc": int(d["TpoDoc"]), "TotDoc": 0, "TotAnulado": 0, "TotOpExe": 0, "TotMntExe": 0,
+            "TotMntNeto": 0, "TotOpIVARec": 0, "TotMntIVA": 0, "TotIVANoRec": {}, "TotOpIVAUsoComun": 0,
+            "TotIVAUsoComun": 0, "TotOtrosImp": {}, "TotOpIVARetTotal": 0, "TotIVARetTotal": 0, "TotMntTotal": 0})
+        if d.get("Anulado"):
+            t["TotAnulado"] += 1
+            continue
+        t["TotDoc"] += 1
+        if _entero(d.get("MntExe")):
+            t["TotOpExe"] += 1
+        t["TotMntExe"] += _entero(d.get("MntExe"))
+        t["TotMntNeto"] += _entero(d.get("MntNeto"))
+        if _entero(d.get("MntIVA")):
+            t["TotOpIVARec"] += 1
+        t["TotMntIVA"] += _entero(d.get("MntIVA"))
+        for x in d.get("IVANoRec") or []:
+            acc = t["TotIVANoRec"].setdefault(int(x["CodIVANoRec"]), [0, 0])
+            acc[0] += 1
+            acc[1] += _entero(x["MntIVANoRec"])
+        if _entero(d.get("IVAUsoComun")):
+            t["TotOpIVAUsoComun"] += 1
+            t["TotIVAUsoComun"] += _entero(d.get("IVAUsoComun"))
+        for o in d.get("OtrosImp") or []:
+            t["TotOtrosImp"][int(o["CodImp"])] = t["TotOtrosImp"].get(int(o["CodImp"]), 0) + _entero(o["MntImp"])
+        if _entero(d.get("IVARetTotal")):
+            t["TotOpIVARetTotal"] += 1
+            t["TotIVARetTotal"] += _entero(d.get("IVARetTotal"))
+        t["TotMntTotal"] += _entero(d.get("MntTotal")) if d.get("MntTotal") is not None else monto_total_cv(d)
+
+    salida = []
+    for tipo in sorted(por_tipo):
+        t = por_tipo[tipo]
+        r: list[tuple[str, object]] = [("TpoDoc", tipo), ("TotDoc", t["TotDoc"])]
+        if t["TotAnulado"]:
+            r.append(("TotAnulado", t["TotAnulado"]))
+        if t["TotOpExe"]:
+            r.append(("TotOpExe", t["TotOpExe"]))
+        r += [("TotMntExe", t["TotMntExe"]), ("TotMntNeto", t["TotMntNeto"])]
+        if t["TotOpIVARec"]:
+            r.append(("TotOpIVARec", t["TotOpIVARec"]))
+        r.append(("TotMntIVA", t["TotMntIVA"]))
+        for cod, (ops, monto) in sorted(t["TotIVANoRec"].items()):
+            r.append(("TotIVANoRec", [("CodIVANoRec", cod), ("TotOpIVANoRec", ops), ("TotMntIVANoRec", monto)]))
+        if t["TotOpIVAUsoComun"]:
+            if fct_prop is None:
+                raise ValueError("Hay IVA de uso común: falta el factor de proporcionalidad (FctProp).")
+            r += [("TotOpIVAUsoComun", t["TotOpIVAUsoComun"]), ("TotIVAUsoComun", t["TotIVAUsoComun"]),
+                  ("FctProp", f"{fct_prop:.3f}"),
+                  ("TotCredIVAUsoComun", int(round(t["TotIVAUsoComun"] * fct_prop)))]
+        for cod, monto in sorted(t["TotOtrosImp"].items()):
+            r.append(("TotOtrosImp", [("CodImp", cod), ("TotMntImp", monto)]))
+        if t["TotOpIVARetTotal"]:
+            r += [("TotOpIVARetTotal", t["TotOpIVARetTotal"]), ("TotIVARetTotal", t["TotIVARetTotal"])]
+        r.append(("TotMntTotal", t["TotMntTotal"]))
+        salida.append(r)
+    return salida
+
+
+def construir_libro_cv(caratula: dict, detalles: list[dict], cert: Certificado, fct_prop: float | None = None,
+                       doc_id: str = "LibroCV") -> bytes:
+    """Libro de Compras o de Ventas (LibroCV_v10).
+
+    caratula = {RutEmisorLibro, RutEnvia, PeriodoTributario (AAAA-MM), FchResol, NroResol,
+                TipoOperacion (COMPRA|VENTA), TipoLibro (ESPECIAL por omisión), TipoEnvio (TOTAL),
+                FolioNotificacion (obligatorio en ESPECIAL)}
+    detalles = [{TpoDoc, NroDoc, TasaImp?, FchDoc, RUTDoc, RznSoc?, TpoDocRef?, FolioDocRef?, MntExe?,
+                 MntNeto?, MntIVA?, IVANoRec: [{CodIVANoRec, MntIVANoRec}]?, IVAUsoComun?,
+                 OtrosImp: [{CodImp, TasaImp, MntImp}]?, IVARetTotal?, MntTotal?}, ...]
+    El resumen del período se calcula del detalle. `fct_prop` es el factor de proporcionalidad del
+    IVA de uso común (libro de compras).
+    """
+    root = _root("LibroCompraVenta", "LibroCV_v10.xsd")
+    env = etree.SubElement(root, NS + "EnvioLibro", ID=doc_id)
+    car = _sub(env, "Caratula")
+    for k in ("RutEmisorLibro", "RutEnvia", "PeriodoTributario", "FchResol", "NroResol", "TipoOperacion"):
+        _sub(car, k, caratula[k])
+    tipo_libro = caratula.get("TipoLibro", "ESPECIAL")
+    _sub(car, "TipoLibro", tipo_libro)
+    _sub(car, "TipoEnvio", caratula.get("TipoEnvio", "TOTAL"))
+    if caratula.get("FolioNotificacion"):
+        _sub(car, "FolioNotificacion", caratula["FolioNotificacion"])
+    elif tipo_libro == "ESPECIAL":
+        raise ValueError("Un libro ESPECIAL lleva el folio de la notificación del SII (FolioNotificacion).")
+
+    res = _sub(env, "ResumenPeriodo")
+    for fila in totales_cv(detalles, fct_prop):
+        tp = _sub(res, "TotalesPeriodo")
+        for k, v in fila:
+            if isinstance(v, list):
+                sub = _sub(tp, k)
+                for k2, v2 in v:
+                    _sub(sub, k2, v2)
+            else:
+                _sub(tp, k, v)
+
+    for d in detalles:
+        d = dict(d)
+        if d.get("MntTotal") is None and not d.get("Anulado"):
+            d["MntTotal"] = monto_total_cv(d)
+        det = _sub(env, "Detalle")
+        for k in ORDEN_CV_DETALLE:
+            v = d.get(k)
+            if v is None or v == []:
+                continue
+            if k == "IVANoRec":
+                for x in v:
+                    n = _sub(det, "IVANoRec")
+                    _sub(n, "CodIVANoRec", x["CodIVANoRec"])
+                    _sub(n, "MntIVANoRec", x["MntIVANoRec"])
+            elif k == "OtrosImp":
+                for x in v:
+                    n = _sub(det, "OtrosImp")
+                    _sub(n, "CodImp", x["CodImp"])
+                    if x.get("TasaImp") is not None:
+                        _sub(n, "TasaImp", x["TasaImp"])
+                    _sub(n, "MntImp", x["MntImp"])
+            else:
+                _sub(det, k, v)
+    _sub(env, "TmstFirma", caratula.get("TmstFirma") or datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
+    return _finalizar(root, env, cert)
+
+
 # ------------------------------------------------------------------ Intercambio: RespuestaDTE
 ESTADO_RECEP_ENV = {0: "Envio Recibido Conforme", 1: "Envio Rechazado - Error de Schema",
                     2: "Envio Rechazado - Error de Firma", 3: "Envio Rechazado - RUT Receptor No Corresponde",

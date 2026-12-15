@@ -318,7 +318,8 @@ def procesar_cola(session: Session, cliente_id: str | None = None) -> dict:
                         Dte.estado == EstadoDte.ENCOLADO.value,
                         Dte.envio_id.is_(None),
                     )
-                    .order_by(Dte.tipo_dte, Dte.folio)
+                    # En el orden en que se emitieron: el SII revisa cada set de pruebas en el orden de sus casos.
+                    .order_by(Dte.created_at, Dte.tipo_dte, Dte.folio)
                     .limit(tope)
                     .with_for_update(skip_locked=True)
                 )

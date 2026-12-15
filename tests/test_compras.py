@@ -70,6 +70,21 @@ def test_retencion_solo_en_factura_de_compra(venta):
         EmitirDteIn(**{**venta, "retencion_iva": "total"})
 
 
+def test_nota_de_credito_sobre_factura_de_compra_retiene_el_iva(db, con_caf_46, venta):
+    """La NC que ajusta una factura de compra la emite el comprador, con la misma retención."""
+    f46 = emitir_dte(db, _compra(venta))
+    nc = emitir_dte(db, _compra(venta, tipo_dte=61, forma_pago=None, retencion_iva="total",
+                                detalle=[{"nombre": "Devolución", "cantidad": 1, "precio": 30000}],
+                                referencias=[{"tipo_documento": "46", "folio": str(f46.folio), "codigo": 3,
+                                              "razon": "DEVOLUCION DE MERCADERIA"}]))
+
+    assert (nc.mnt_neto, nc.iva, nc.mnt_total) == (30000, 5700, 30000)
+    raiz = etree.fromstring(nc.xml)
+    assert raiz.findtext(f".//{NS}ImptoReten/{NS}TipoImp") == "15"
+    ok, errores = validar(nc.xml, XSD, "DTE_v10.xsd")
+    assert ok, errores
+
+
 # ------------------------------------------------------------------ RCV
 FILA_RCV = {
     "detRutDoc": 76101889, "detDvDoc": "2", "detRznSoc": "FERRE CENTER L  ", "detNroDoc": 132072,

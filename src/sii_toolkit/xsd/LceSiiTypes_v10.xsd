@@ -31,7 +31,7 @@
 		<xs:restriction base="xs:decimal">
 			<xs:totalDigits value="34"/>
 			<xs:fractionDigits value="4"/>
-			<xs:maxInclusive value="999999999999999999999999999999.9999"/>
+			<!-- maxInclusive 999...9.9999 (30 enteros) quitado: libxml2 no admite decimales de 34 digitos y totalDigits/fractionDigits ya imponen el mismo tope -->
 		</xs:restriction>
 	</xs:simpleType>
 	<xs:simpleType name="ImptoType">
