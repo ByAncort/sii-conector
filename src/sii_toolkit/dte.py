@@ -187,16 +187,24 @@ def _completar_detalle(detalle: list[dict]) -> list[dict]:
         if "MontoItem" not in d:
             qty = Decimal(str(d.get("QtyItem", 1)))
             prc = Decimal(str(d["PrcItem"]))
-            monto = qty * prc
-            if d.get("DescuentoPct"):
-                monto -= monto * Decimal(str(d["DescuentoPct"])) / 100
-            if d.get("DescuentoMonto"):
-                monto -= Decimal(str(d["DescuentoMonto"]))
-            if d.get("RecargoPct"):
-                monto += monto * Decimal(str(d["RecargoPct"])) / 100
-            if d.get("RecargoMonto"):
-                monto += Decimal(str(d["RecargoMonto"]))
+            bruto = qty * prc
+            # El SII valida MontoItem = QtyItem * PrcItem - DescuentoMonto + RecargoMonto: el porcentaje
+            # es solo informativo, y si se informa DescuentoPct (o RecargoPct) el monto es obligatorio.
+            # Sin DescuentoMonto, el SII deja la línea con reparo "Valor Detalle Distinto a Precio *
+            # Cantidad". El monto se calcula sobre el bruto de la línea y se redondea.
+            if d.get("DescuentoPct") and not d.get("DescuentoMonto"):
+                d["DescuentoMonto"] = _round(bruto * Decimal(str(d["DescuentoPct"])) / 100)
+            if d.get("RecargoPct") and not d.get("RecargoMonto"):
+                d["RecargoMonto"] = _round(bruto * Decimal(str(d["RecargoPct"])) / 100)
+            monto = bruto - Decimal(str(d.get("DescuentoMonto") or 0)) + Decimal(str(d.get("RecargoMonto") or 0))
             d["MontoItem"] = _round(monto)
+        elif d.get("DescuentoPct") and not d.get("DescuentoMonto") and "PrcItem" in d:
+            # La línea ya trae su MontoItem (lo calculó el ERP) y solo el porcentaje: el descuento en
+            # pesos es lo que falta para que cuadre, así QtyItem * PrcItem - DescuentoMonto da
+            # exactamente el MontoItem informado.
+            bruto = Decimal(str(d.get("QtyItem", 1))) * Decimal(str(d["PrcItem"]))
+            recargo = Decimal(str(d.get("RecargoMonto") or 0))
+            d["DescuentoMonto"] = _round(bruto + recargo - Decimal(str(d["MontoItem"])))
         out.append(d)
     return out
 
