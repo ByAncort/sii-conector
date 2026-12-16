@@ -5,6 +5,8 @@ emite, se valida contra el XSD oficial (lo hace `emitir`) y se comparan los tota
 """
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 from conftest import crear_inquilino, emitir_dte
 from lxml import etree
@@ -96,17 +98,18 @@ def test_firma_y_timbre_de_exportacion(db, empresa):
     assert dte.mnt_total == dte.mnt_exe == 218618663  # 174.825 x 1.250,5 = 218.618.662,5
 
 
-def test_recargo_de_linea_con_decimales_va_solo_en_porcentaje(db, empresa):
-    """Caso 5236813-1: 10% de 27 son 2,7 y el XSD no admite RecargoMonto con decimales."""
+@pytest.mark.parametrize("precio, monto, total", [(27, "3", "30"), (4, None, "4.4")])
+def test_recargo_de_linea_va_en_monto_entero(db, empresa, precio, monto, total):
+    """Caso 5236813-1: 10% de 27 son 2,7 y el XSD solo admite RecargoMonto entero y mayor que cero."""
     dte = emitir_dte(db, exportacion(
-        detalle=[{"nombre": "ASESORIAS Y PROYECTOS PROFESIONALES", "precio": 27, "recargo_pct": 10}],
+        detalle=[{"nombre": "ASESORIAS Y PROYECTOS PROFESIONALES", "precio": precio, "recargo_pct": 10}],
         exportacion={"moneda": "EURO", "tipo_cambio": 1000, "forma_pago": 2, "indicador_servicio": 3}))
     doc = nodo(dte, "Exportaciones")
     linea = valores(doc, "Detalle")
-    assert (linea["RecargoPct"], linea["MontoItem"], linea["IndExe"]) == ("10", "29.7", "1")
-    assert "RecargoMonto" not in linea
+    assert (linea["RecargoPct"], linea["MontoItem"], linea["IndExe"]) == ("10", total, "1")
+    assert linea.get("RecargoMonto") == monto
     assert doc.findtext(f".//{NS}IdDoc/{NS}IndServicio") == "3"
-    assert dte.mnt_total == 29700
+    assert dte.mnt_total == Decimal(total) * 1000
 
 
 def test_descuento_de_linea_y_tres_recargos_globales(db, empresa):
