@@ -57,6 +57,23 @@ def test_libro_de_ventas_con_los_documentos_del_set(db, empresa, venta):
     assert t["61"].findtext(f"{NS}TotMntTotal") == str(nc.mnt_total)
 
 
+def test_un_documento_en_cero_informa_sus_montos(db, empresa, venta):
+    """El SII rechazo el libro 266205986: "Falta [MntNeto MntExe MntIVA]" en las notas que van en cero."""
+    f = emitir_dte(db, venta)
+    nc = emitir_dte(db, {**venta, "tipo_dte": 61, "forma_pago": None,
+                         "detalle": [{"nombre": "Afecto", "cantidad": 1, "precio": 0}],
+                         "referencias": [{"tipo_documento": "33", "folio": str(f.folio), "codigo": 2,
+                                          "razon": "CORRIGE GIRO"}]})
+    assert nc.mnt_total == 0
+    sobre = svc.generar_libro_ventas(db, empresa.rut, PERIODO, 1, empresa.cliente_id, [(33, f.folio), (61, nc.folio)])
+    ok, errores = validar(sobre.xml, XSD)
+    assert ok, errores
+    detalle = {d.findtext(f"{NS}TpoDoc"): d for d in etree.fromstring(sobre.xml).iter(f"{NS}Detalle")}
+    assert [detalle["61"].findtext(f"{NS}{c}") for c in ("TasaImp", "MntNeto", "MntIVA", "MntTotal")] == ["0"] * 4
+    assert detalle["33"].findtext(f"{NS}MntNeto") == str(f.mnt_neto)
+    assert totales(sobre.xml)["61"].findtext(f"{NS}TotMntTotal") == "0"
+
+
 def test_libro_de_ventas_rechaza_un_documento_que_no_existe(db, empresa):
     with pytest.raises(SolicitudInvalida):
         svc.generar_libro_ventas(db, empresa.rut, PERIODO, 1, empresa.cliente_id, [(33, 999)])

@@ -43,16 +43,21 @@ def detalle_venta(d: Dte) -> dict:
     if anulado:
         # Folio que nunca llegó al SII: se declara anulado, sin montos.
         return {"TpoDoc": d.tipo_dte, "NroDoc": d.folio, "Anulado": "A"}
+    if d.mnt_neto:
+        montos = {"TasaImp": TASA_IVA, "MntExe": d.mnt_exe or None, "MntNeto": d.mnt_neto, "MntIVA": d.iva or None}
+    elif d.mnt_exe:
+        montos = {"TasaImp": TASA_IVA, "MntExe": d.mnt_exe, "MntNeto": 0, "MntIVA": 0}
+    else:
+        # Una nota que corrige texto (y la que la anula) va en cero, pero el SII exige que el libro lo
+        # diga: sin montos responde "Error en Detalle - Falta [MntNeto MntExe MntIVA]".
+        montos = {"TasaImp": 0, "MntNeto": 0, "MntIVA": 0}
     return {
         "TpoDoc": d.tipo_dte,
         "NroDoc": d.folio,
-        "TasaImp": TASA_IVA if d.mnt_neto else None,
         "FchDoc": d.fecha_emision.isoformat(),
         "RUTDoc": d.rut_receptor,
         "RznSoc": (d.razon_social_receptor or "")[:50] or None,
-        "MntExe": d.mnt_exe or None,
-        "MntNeto": d.mnt_neto or None,
-        "MntIVA": d.iva or None,
+        **montos,
         "MntTotal": d.mnt_total,
     }
 

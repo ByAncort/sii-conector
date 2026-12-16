@@ -128,8 +128,9 @@ def contenido_del_periodo(session: Session, emp: Empresa, periodo: str,
             "RUTDoc": g.rut_receptor,
             "RznSoc": (g.razon_social_receptor or "")[:50] or None,
             "MntNeto": g.mnt_neto or None,
-            "TasaImp": TASA_IVA if g.iva else None,
-            "IVA": g.iva or None,
+            # Sin monto (un traslado interno) van en cero y no se omiten, igual que en el libro de ventas.
+            "TasaImp": TASA_IVA if g.iva else 0,
+            "IVA": g.iva or 0,
             "MntTotal": g.mnt_total,
         }
         if g.estado == EstadoDte.ANULADO.value:   # anulada despues de llegar al SII
