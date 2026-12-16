@@ -163,7 +163,12 @@ def _detalle_sii(datos: EmitirDteIn) -> list[dict]:
             d["DscItem"] = ln.descripcion
         if not ln.precio:
             # Linea sin valor (nota que corrige texto, CodRef 2): el XSD exige PrcItem > 0, asi que
-            # va solo con el nombre y MontoItem 0, que es como el SII pide declararla.
+            # va solo con el nombre y MontoItem 0, que es como el SII pide declararla. Una guia sin
+            # precios (traslado interno) si lleva la cantidad: es lo que se esta moviendo.
+            if datos.tipo_dte == 52:
+                d["QtyItem"] = _numero(ln.cantidad)
+                if ln.unidad:
+                    d["UnmdItem"] = ln.unidad
             d["MontoItem"] = 0
             out.append(d)
             continue

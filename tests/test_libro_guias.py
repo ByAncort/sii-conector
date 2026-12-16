@@ -150,3 +150,15 @@ def test_libro_solo_con_los_folios_pedidos(db, con_guias, venta):
     assert sorted(detalle_por_folio(sobre.xml)) == sorted(folios)
     with pytest.raises(SolicitudInvalida, match="999"):
         svc.generar_libro_guias(db, con_guias.rut, periodo, 3, con_guias.cliente_id, folios=[999])
+
+
+def test_guia_sin_precios_informa_la_cantidad(db, con_guias, venta):
+    """Un traslado interno no tiene precio, pero el SII necesita saber cuanto se mueve."""
+    d = guia(db, venta, 5, detalle=[{"nombre": "ITEM 1", "cantidad": 69, "precio": 0, "unidad": "KG"}])
+    linea = etree.fromstring(d.xml).find(f".//{NS}Detalle")
+    assert linea.findtext(f"{NS}QtyItem") == "69"
+    assert linea.findtext(f"{NS}UnmdItem") == "KG"
+    assert linea.find(f"{NS}PrcItem") is None
+    assert linea.findtext(f"{NS}MontoItem") == "0"
+    ok, errores = validar(d.xml, XSD, xsd="DTE_v10.xsd")
+    assert ok, errores
