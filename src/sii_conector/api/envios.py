@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..errors import NoEncontrado
 from ..models import Cliente, Empresa, Envio
-from ..schemas import EnvioOut, ResultadoCola
+from ..schemas import EnviarJuntosIn, EnvioOut, ResultadoCola
 from ..services import estados, sobres
 from .deps import ClienteActual, ClienteEmisor, DbSession
 
@@ -67,6 +67,18 @@ def listar_envios(
         q = q.where(Envio.track_id == track_id)
     q = q.order_by(Envio.created_at.desc()).limit(limite)
     return [envio_out(db, f) for f in db.scalars(q)]
+
+
+@router.post("/envios", response_model=EnvioOut)
+def enviar_juntos(datos: EnviarJuntosIn, db: DbSession, cliente: ClienteEmisor) -> EnvioOut:
+    """Envia unos documentos concretos en un solo sobre, en el orden pedido (los sets de certificacion).
+
+    Los documentos tienen que haberse emitido con `encolar: false`. Repetir la llamada con los mismos
+    documentos devuelve el sobre que ya salio.
+    """
+    fila = sobres.enviar_juntos(db, datos.dte_ids, cliente.id)
+    db.commit()
+    return envio_out(db, fila)
 
 
 @router.get("/envios/{envio_id}", response_model=EnvioOut)

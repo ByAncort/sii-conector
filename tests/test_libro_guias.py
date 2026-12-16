@@ -138,3 +138,15 @@ def test_endpoint_libro_guias(cliente, db, con_guias, venta):
     r = cliente.post("/v1/libros/guias", json={"empresa_rut": con_guias.rut, "periodo": "26-1",
                                                 "folio_notificacion": 77})
     assert r.status_code == 422
+
+
+def test_libro_solo_con_los_folios_pedidos(db, con_guias, venta):
+    """El libro del set lleva solo sus guias, no las de un intento anterior del mismo periodo."""
+    guia(db, venta, 1)
+    del_set = [guia(db, venta, 5), guia(db, venta, 1)]
+    periodo = date.today().strftime("%Y-%m")
+    folios = [g.folio for g in del_set]
+    sobre = svc.generar_libro_guias(db, con_guias.rut, periodo, 3, con_guias.cliente_id, folios=folios)
+    assert sorted(detalle_por_folio(sobre.xml)) == sorted(folios)
+    with pytest.raises(SolicitudInvalida, match="999"):
+        svc.generar_libro_guias(db, con_guias.rut, periodo, 3, con_guias.cliente_id, folios=[999])

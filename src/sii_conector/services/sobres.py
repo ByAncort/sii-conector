@@ -359,6 +359,46 @@ def procesar_cola(session: Session, cliente_id: str | None = None) -> dict:
     return resultado
 
 
+def enviar_juntos(session: Session, dte_ids: list[str], cliente_id: str) -> Envio:
+    """Sube estos documentos, y solo estos, en un sobre y en el orden pedido.
+
+    Es lo que exige el SII en la certificacion: cada set de pruebas va completo en UN envio. Los
+    documentos se emiten con `encolar=false`, asi la cola no los toma y el worker puede seguir
+    andando. Si todos ya salieron juntos devuelve ese sobre: repetir la llamada no los reenvia.
+    """
+    if len(set(dte_ids)) != len(dte_ids):
+        raise SolicitudInvalida("Hay documentos repetidos en el envio.")
+    if len(dte_ids) > settings.max_dte_por_sobre:
+        raise SolicitudInvalida(f"Un sobre lleva como maximo {settings.max_dte_por_sobre} documentos.")
+    filas = {d.id: d for d in session.scalars(
+        select(Dte).where(Dte.id.in_(dte_ids), Dte.cliente_id == cliente_id).order_by(Dte.id)
+        .with_for_update().execution_options(populate_existing=True))}
+    faltan = [i for i in dte_ids if i not in filas]
+    if faltan:
+        raise NoEncontrado(f"No existe el DTE {faltan[0]}")
+    documentos = [filas[i] for i in dte_ids]
+
+    envio_id = documentos[0].envio_id
+    if envio_id and all(d.envio_id == envio_id for d in documentos):
+        sobre = session.get(Envio, envio_id)
+        if sobre is not None and sobre.nro_documentos == len(documentos):
+            return sobre
+    for d in documentos:
+        if d.envio_id or d.estado != EstadoDte.GENERADO.value:
+            raise SolicitudInvalida(
+                f"El documento tipo {d.tipo_dte} folio {d.folio} esta {d.estado}: solo se envian juntos "
+                "documentos emitidos con encolar=false que todavia no salieron."
+            )
+    if len({(d.empresa_id, d.canal) for d in documentos}) != 1:
+        raise SolicitudInvalida("Los documentos de un sobre son de una misma empresa y no mezclan "
+                                "boletas con otros tipos.")
+
+    emp = session.get(Empresa, documentos[0].empresa_id)
+    for d in documentos:
+        d.estado = EstadoDte.ENCOLADO.value
+    return despachar(session, armar_sobre(session, emp, documentos[0].canal, documentos))
+
+
 def reintentar(session: Session, envio_id: str, cliente_id: str) -> Envio:
     sobre = session.get(Envio, envio_id, with_for_update=True, populate_existing=True)
     if sobre is None or sobre.cliente_id != cliente_id:

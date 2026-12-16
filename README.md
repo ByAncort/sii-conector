@@ -147,6 +147,7 @@ Dos niveles de acceso, a propósito separados:
 | `GET` | `/v1/dte/{id}/timbre.png` · `timbre.svg` · `ted.xml` | PDF417 del timbre para la representación impresa |
 | `POST` | `/v1/dte/{id}/anular` | anula lo que **no** llegó al SII (si llegó: nota de crédito) |
 | `POST` | `/v1/cola/procesar` | ejecuta el ciclo de la cola a mano |
+| `POST` | `/v1/envios` | sube en **un** sobre, y en ese orden, documentos emitidos con `encolar: false` (los sets de certificación) |
 | `GET` | `/v1/envios` · `/v1/envios/{id}` | sobres, `TRACKID` y respuestas del SII |
 | `POST` | `/v1/envios/{id}/reintentar` | reintenta un sobre fallido (bloqueado si ya tiene `TRACKID`) |
 | `POST` | `/v1/envios/{id}/consultar` | fuerza `QueryEstUp` / consulta REST de boletas |

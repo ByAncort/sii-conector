@@ -8,7 +8,7 @@ from conftest import emitir_dte
 from lxml import etree
 
 from sii_conector.config import settings
-from sii_conector.errors import ErrorSii
+from sii_conector.errors import ErrorSii, NoEncontrado, SolicitudInvalida
 from sii_conector.models import Dte, EstadoDte, EstadoEnvio
 from sii_conector.services import sobres
 from sii_toolkit.config import SIIDTE_NS
@@ -191,3 +191,42 @@ def test_bloquear_documentos_es_valido_en_postgresql():
     sql = str(select(Dte).with_for_update(skip_locked=True).compile(dialect=postgresql.dialect()))
     assert "FOR UPDATE" in sql
     assert "JOIN" not in sql
+
+
+# --------------------------------------------------------------------- enviar juntos (sets del SII)
+def test_enviar_juntos_respeta_el_orden_y_no_toca_la_cola(db, empresa, venta):
+    a, b, c = emitir_varios(db, venta, 3, encolar=False)
+    suelto = emitir_dte(db, {**venta, "idempotency_key": "suelto"})
+
+    # Retenidos: el ciclo normal de la cola se lleva solo el otro documento.
+    assert sobres.procesar_cola(db)["documentos_encolados"] == 1
+    assert a.envio_id is None and suelto.envio_id
+
+    sobre = sobres.enviar_juntos(db, [c.id, a.id, b.id], a.cliente_id)
+    folios = [int(f.text) for f in etree.fromstring(sobre.xml).iter(f"{NS}Folio")]
+    assert folios == [c.folio, a.folio, b.folio]
+    assert sobre.nro_documentos == 3
+    assert sobre.estado == EstadoEnvio.SIMULADO.value
+    ok, errores = validar(sobre.xml, XSD)
+    assert ok, errores
+
+
+def test_enviar_juntos_dos_veces_devuelve_el_mismo_sobre(db, empresa, venta):
+    ids = [d.id for d in emitir_varios(db, venta, 2, encolar=False)]
+    cliente_id = db.get(Dte, ids[0]).cliente_id
+    primero = sobres.enviar_juntos(db, ids, cliente_id)
+    assert sobres.enviar_juntos(db, ids, cliente_id).id == primero.id
+    with pytest.raises(SolicitudInvalida):
+        sobres.enviar_juntos(db, ids[:1], cliente_id)
+
+
+def test_enviar_juntos_rechaza_lo_que_no_esta_retenido_o_es_de_otro(db, empresa, venta):
+    retenido, = emitir_varios(db, venta, 1, encolar=False)
+    encolado = emitir_dte(db, {**venta, "idempotency_key": "cola"})
+    with pytest.raises(SolicitudInvalida, match="ENCOLADO"):
+        sobres.enviar_juntos(db, [retenido.id, encolado.id], retenido.cliente_id)
+    with pytest.raises(SolicitudInvalida, match="repetidos"):
+        sobres.enviar_juntos(db, [retenido.id, retenido.id], retenido.cliente_id)
+    with pytest.raises(NoEncontrado):
+        sobres.enviar_juntos(db, [retenido.id], "otro-cliente")
+    assert retenido.estado == EstadoDte.GENERADO.value

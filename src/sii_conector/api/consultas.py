@@ -73,7 +73,7 @@ def generar_libro_guias(datos: LibroGuiasIn, db: DbSession, cliente: ClienteEmis
     enviarse (Anulado=2).
     """
     sobre = svc_libro_guias.generar_libro_guias(db, datos.empresa_rut, datos.periodo,
-                                                datos.folio_notificacion, cliente.id)
+                                                datos.folio_notificacion, cliente.id, folios=datos.folios)
     db.commit()
     return envio_out(db, sobre)
 

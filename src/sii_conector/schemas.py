@@ -380,6 +380,11 @@ class EnvioOut(_Base):
     respuestas: dict[str, Any] | None = None
 
 
+class EnviarJuntosIn(_Base):
+    dte_ids: list[str] = Field(min_length=1, max_length=2000,
+                               description="Documentos en GENERADO (encolar=false), en el orden en que van en el sobre")
+
+
 class ResultadoCola(_Base):
     sobres_creados: int
     documentos_encolados: int
@@ -421,6 +426,9 @@ class LibroGuiasIn(_Base):
     periodo: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="Periodo tributario AAAA-MM")
     folio_notificacion: int = Field(ge=1, lt=10**18,
                                     description="Folio de la notificacion del SII que pide el libro")
+    folios: list[int] | None = Field(
+        default=None, max_length=5000,
+        description="Solo libro de guias: estas guias y no todas las del periodo (el set de pruebas)")
 
     @field_validator("empresa_rut")
     @classmethod

@@ -86,8 +86,9 @@ def facturas_de_guias(session: Session, emp: Empresa, desde: date) -> dict[int, 
     return salida
 
 
-def contenido_del_periodo(session: Session, emp: Empresa, periodo: str) -> tuple[dict, list[dict]]:
-    """Resumen y detalle del libro de un periodo (AAAA-MM)."""
+def contenido_del_periodo(session: Session, emp: Empresa, periodo: str,
+                          folios: list[int] | None = None) -> tuple[dict, list[dict]]:
+    """Resumen y detalle del libro de un periodo (AAAA-MM), de todas sus guías o solo de `folios`."""
     desde, hasta = limites_periodo(periodo)
     guias = session.scalars(
         select(Dte).where(
@@ -97,6 +98,11 @@ def contenido_del_periodo(session: Session, emp: Empresa, periodo: str) -> tuple
             Dte.fecha_emision < hasta,
         ).order_by(Dte.folio)
     ).all()
+    if folios:
+        faltan = sorted(set(folios) - {g.folio for g in guias})
+        if faltan:
+            raise SolicitudInvalida(f"No hay guías con estos folios en {periodo}: {', '.join(map(str, faltan))}.")
+        guias = [g for g in guias if g.folio in set(folios)]
     facturadas = facturas_de_guias(session, emp, desde)
 
     detalles: list[dict] = []
@@ -150,14 +156,18 @@ def contenido_del_periodo(session: Session, emp: Empresa, periodo: str) -> tuple
 
 
 def generar_libro_guias(session: Session, empresa_rut: str, periodo: str, folio_notificacion: int,
-                        cliente_id: str, enviar: bool = True) -> Envio:
-    """Construye, valida, persiste y (si corresponde) sube el libro de guías de un periodo."""
+                        cliente_id: str, enviar: bool = True, folios: list[int] | None = None) -> Envio:
+    """Construye, valida, persiste y (si corresponde) sube el libro de guías de un periodo.
+
+    `folios` lo limita a esas guías: el libro del set de pruebas lleva solo las del set, aunque en el
+    periodo haya otras (las de un intento anterior, por ejemplo).
+    """
     emp = empresa_por_rut(session, empresa_rut, cliente_id)
     desde, _ = limites_periodo(periodo)
     if desde > date.today():
         raise SolicitudInvalida("No se puede generar el libro de un periodo futuro.")
 
-    resumen, detalles = contenido_del_periodo(session, emp, periodo)
+    resumen, detalles = contenido_del_periodo(session, emp, periodo, folios)
     caratula = {
         "RutEmisorLibro": emp.rut,
         "RutEnvia": emp.rut_envia,
