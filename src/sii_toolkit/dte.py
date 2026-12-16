@@ -280,8 +280,9 @@ def _iva_retenido(detalle: list[dict], tasa_iva: Decimal, tot: dict) -> int:
 def _completar_detalle_exportacion(detalle: list[dict]) -> list[dict]:
     """Detalle en moneda extranjera: todo exento y con decimales.
 
-    El esquema solo admite DescuentoMonto y RecargoMonto enteros. Cuando el monto tiene decimales va
-    únicamente el porcentaje, y el MontoItem ya lo trae aplicado.
+    El SII comprueba que QtyItem * PrcItem - DescuentoMonto + RecargoMonto sea el MontoItem, sin mirar los
+    porcentajes, y esos montos solo admiten enteros: se redondean antes de calcular la línea. Los de
+    3 o menos van solo en porcentaje, que el SII acepta (2,7 pasó sin reparos).
     """
     out = []
     for i, it in enumerate(detalle, start=1):
@@ -295,6 +296,8 @@ def _completar_detalle_exportacion(detalle: list[dict]) -> list[dict]:
                 valor = Decimal(str(d.get(campo) or 0))
                 if d.get(pct) and not valor:
                     valor = bruto * Decimal(str(d[pct])) / 100
+                    if valor > 3:
+                        valor = Decimal(_round(valor))
                     if valor == valor.to_integral_value():
                         d[campo] = int(valor)
                 monto += signo * valor

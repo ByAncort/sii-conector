@@ -117,8 +117,10 @@ def test_descuento_de_linea_y_tres_recargos_globales(db, empresa):
         exportacion={"moneda": "EURO", "tipo_cambio": 1000, "forma_pago": 2},
         descuentos_globales=[{"tipo": "R", "glosa": g, "valor_tipo": "$", "valor": v, "exento": True}
                              for g, v in (("FLETE", 444.39), ("SEGURO", 120.94), ("COMISIONES", 179.62))]))
-    assert valores(nodo(dte, "Exportaciones"), "Encabezado/Totales")["MntTotal"] == "58724.75"
-    assert dte.mnt_total == 58_724_750
+    assert valores(nodo(dte, "Exportaciones"), "Encabezado/Totales")["MntTotal"] == "58724.95"
+    linea = valores(nodo(dte, "Exportaciones"), "Detalle")
+    assert (linea["DescuentoMonto"], linea["MontoItem"]) == ("2362", "44882")  # 5% de 47.244 son 2.362,2
+    assert dte.mnt_total == 58_724_950
 
 
 def test_notas_de_exportacion(db, empresa):
