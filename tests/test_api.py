@@ -204,7 +204,7 @@ def test_sin_folios_devuelve_409(cliente, empresa, venta):
 
 
 def test_payload_invalido_devuelve_422(cliente, empresa, venta):
-    r = cliente.post("/v1/dte", json={**venta, "tipo_dte": 110})
+    r = cliente.post("/v1/dte", json={**venta, "tipo_dte": 45})
     assert r.status_code == 422
     r = cliente.post("/v1/dte", json={**venta, "detalle": []})
     assert r.status_code == 422

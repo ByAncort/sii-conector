@@ -6,6 +6,7 @@ tags del SII. Asi el ERP no necesita conocer el XSD ni el orden de los elementos
 from __future__ import annotations
 
 from datetime import date, time
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -14,7 +15,8 @@ from sii_toolkit.envio import dv_rut, split_rut
 
 Rut = Annotated[str, Field(min_length=3, max_length=12, examples=["76000000-0"])]
 
-TIPOS_SOPORTADOS = {33, 34, 39, 41, 46, 52, 56, 61}
+TIPOS_SOPORTADOS = {33, 34, 39, 41, 43, 46, 52, 56, 61, 110, 111, 112}
+TIPOS_EXPORTACION = {110, 111, 112}
 
 
 def normalizar_rut(valor: str) -> str:
@@ -209,13 +211,19 @@ class LineaIn(_Base):
     descripcion: str | None = Field(default=None, max_length=1000)
     codigo: str | None = Field(default=None, max_length=35)
     cantidad: float = Field(default=1, gt=0)
-    precio: float = Field(ge=0, description="Precio unitario. En boletas (39) es precio CON IVA")
+    precio: float = Field(default=0, ge=0, description="Precio unitario. En boletas (39) es precio CON IVA")
     unidad: str | None = Field(default=None, max_length=4)
     exento: bool = Field(default=False, description="IndExe=1: la linea no paga IVA")
     descuento_pct: float | None = Field(default=None, ge=0, le=100)
     descuento_monto: int | None = Field(default=None, ge=0)
+    recargo_pct: float | None = Field(default=None, gt=0, le=999)
     recargo_monto: int | None = Field(default=None, ge=0)
-    monto: int | None = Field(default=None, description="MontoItem; si no viene se calcula")
+    monto: Decimal | None = Field(
+        default=None, description="MontoItem; si no viene se calcula. Entero, salvo en exportación")
+    tipo_doc_liquidado: str | None = Field(
+        default=None, min_length=1, max_length=3,
+        description="Liquidación (43), TpoDocLiq: tipo del documento que se liquida (30, 33, 35, 60...) o 99 "
+                    "para anticipos y otras transacciones")
 
 
 class ReferenciaIn(_Base):
@@ -277,9 +285,85 @@ class TransporteIn(_Base):
         return self
 
 
+class BultoIn(_Base):
+    tipo: int = Field(ge=1, le=999, description="CodTpoBultos, tabla Tipos de Bultos de Aduana")
+    cantidad: int = Field(ge=1)
+    marcas: str | None = Field(default=None, max_length=255)
+    contenedor: str | None = Field(default=None, max_length=25, description="IdContainer")
+    sello: str | None = Field(default=None, max_length=20)
+    emisor_sello: str | None = Field(default=None, max_length=70)
+
+
+class AduanaIn(_Base):
+    """Datos de la exportación. Los códigos son los de las tablas de Aduana."""
+
+    modalidad_venta: int | None = Field(default=None, ge=1, le=99, description="CodModVenta")
+    clausula_venta: int | None = Field(default=None, ge=1, le=99, description="CodClauVenta (1 CIF, 2 CFR, 5 FOB...)")
+    total_clausula: Decimal | None = Field(default=None, gt=0, decimal_places=2, description="TotClauVenta")
+    via_transporte: int | None = Field(default=None, ge=1, le=99, description="CodViaTransp (1 marítima, 4 aérea...)")
+    nombre_transporte: str | None = Field(default=None, max_length=40)
+    rut_transportadora: str | None = Field(default=None, max_length=12)
+    nombre_transportadora: str | None = Field(default=None, max_length=40)
+    booking: str | None = Field(default=None, max_length=20)
+    puerto_embarque: int | None = Field(default=None, ge=1, le=9999, description="CodPtoEmbarque")
+    puerto_desembarque: int | None = Field(default=None, ge=1, le=9999, description="CodPtoDesemb")
+    tara: int | None = Field(default=None, gt=0)
+    unidad_tara: int | None = Field(default=None, ge=1, le=99)
+    peso_bruto: Decimal | None = Field(default=None, gt=0, decimal_places=2)
+    unidad_peso_bruto: int | None = Field(default=None, ge=1, le=99)
+    peso_neto: Decimal | None = Field(default=None, gt=0, decimal_places=2)
+    unidad_peso_neto: int | None = Field(default=None, ge=1, le=99)
+    total_items: int | None = Field(default=None, gt=0)
+    total_bultos: int | None = Field(default=None, gt=0)
+    bultos: list[BultoIn] = Field(default_factory=list, max_length=10)
+    flete: Decimal | None = Field(default=None, gt=0, decimal_places=4, description="MntFlete, informativo")
+    seguro: Decimal | None = Field(default=None, gt=0, decimal_places=4, description="MntSeguro, informativo")
+    pais_receptor: int | None = Field(default=None, ge=1, le=999)
+    pais_destino: int | None = Field(default=None, ge=1, le=999)
+
+    @field_validator("rut_transportadora")
+    @classmethod
+    def _rut(cls, v: str | None) -> str | None:
+        return normalizar_rut(v) if v else None
+
+
+class ExportacionIn(_Base):
+    """Lo propio de los documentos de exportación (110, 111, 112)."""
+
+    moneda: str = Field(max_length=15, description="TpoMoneda: 'DOLAR USA', 'EURO', 'LIBRA EST'...")
+    tipo_cambio: Decimal | None = Field(
+        default=None, gt=0, lt=1_000_000, decimal_places=4,
+        description="Pesos por unidad de la moneda, el del Banco Central a la fecha de emisión")
+    forma_pago: int | None = Field(default=None, ge=1, le=99, description="FmaPagExp (1, 2 cobranza, 21 sin pago...)")
+    indicador_servicio: Literal[3, 4, 5, 6] | None = Field(
+        default=None, description="IndServicio: 3 servicios calificados por Aduana, 4 hotelería, "
+                                  "5 transporte terrestre internacional, 6 prestados en el extranjero")
+    nacionalidad: int | None = Field(default=None, ge=1, le=999, description="País del receptor, tabla de Aduana")
+    id_receptor: str | None = Field(default=None, max_length=20, description="NumId: id tributaria extranjera")
+    aduana: AduanaIn | None = None
+
+    @model_validator(mode="after")
+    def _cambio(self) -> ExportacionIn:
+        if self.moneda != "PESO CL" and self.tipo_cambio is None:
+            raise ValueError("Falta el tipo de cambio: el SII exige informar también el total en pesos")
+        return self
+
+
+class ComisionIn(_Base):
+    """Comisión u otro cargo de una liquidación factura: se descuenta del total."""
+
+    tipo: Literal["C", "O"] = Field(default="C", description="C comisión, O otro cargo")
+    glosa: str = Field(min_length=1, max_length=60)
+    tasa: float | None = Field(default=None, gt=0, lt=100)
+    neto: int = 0
+    exento: int = 0
+    iva: int | None = Field(default=None, description="Si no viene, el 19% del neto")
+
+
 class EmitirDteIn(_Base):
     empresa_rut: Rut
-    tipo_dte: int = Field(description="33 factura, 34 exenta, 39 boleta, 46 factura de compra, 52 guia, 56 ND, 61 NC")
+    tipo_dte: int = Field(description="33 factura, 34 exenta, 39 boleta, 43 liquidacion factura, 46 factura de compra, "
+                                      "52 guia, 56 ND, 61 NC, 110 factura, 111 ND y 112 NC de exportacion")
     receptor: ReceptorIn
     detalle: list[LineaIn] = Field(min_length=1, max_length=60)
 
@@ -297,6 +381,9 @@ class EmitirDteIn(_Base):
                     "En la 46, por omision, total.",
     )
     transporte: TransporteIn | None = Field(default=None, description="Datos del traslado (Res. 144/2026)")
+    exportacion: ExportacionIn | None = Field(default=None, description="Obligatorio en 110, 111 y 112")
+    comisiones: list[ComisionIn] = Field(default_factory=list, max_length=20,
+                                         description="Liquidacion factura (43): comisiones y otros cargos")
 
     idempotency_key: str | None = Field(
         default=None,
@@ -320,9 +407,9 @@ class EmitirDteIn(_Base):
 
     @model_validator(mode="after")
     def _coherencia(self) -> EmitirDteIn:
-        if self.tipo_dte in {56, 61} and not self.referencias:
+        if self.tipo_dte in {56, 61, 111, 112} and not self.referencias:
             raise ValueError(
-                "Las notas de credito/debito (56/61) exigen al menos una Referencia "
+                "Las notas de credito/debito exigen al menos una Referencia "
                 "al documento corregido"
             )
         if self.retencion_iva is not None and self.tipo_dte not in (46, 56, 61):
@@ -335,7 +422,37 @@ class EmitirDteIn(_Base):
             # El documento completo es exento: se fuerza, no se rechaza.
             for ln in self.detalle:
                 ln.exento = True
+        self._coherencia_exportacion()
+        self._coherencia_liquidacion()
         return self
+
+    def _coherencia_exportacion(self) -> None:
+        if self.tipo_dte not in TIPOS_EXPORTACION:
+            if self.exportacion is not None:
+                raise ValueError("Los datos de exportacion solo van en los tipos 110, 111 y 112")
+            if any(ln.monto is not None and ln.monto != ln.monto.to_integral_value() for ln in self.detalle):
+                raise ValueError("El monto de la linea va en pesos, sin decimales")
+            return
+        if self.exportacion is None:
+            raise ValueError("Los documentos de exportacion exigen la seccion `exportacion` (moneda y tipo de cambio)")
+        for ln in self.detalle:
+            ln.exento = True
+
+    def _coherencia_liquidacion(self) -> None:
+        if self.tipo_dte != 43:
+            if self.comisiones:
+                raise ValueError("Las comisiones solo van en la liquidacion factura (43)")
+            return
+        if self.descuentos_globales:
+            raise ValueError("La liquidacion factura (43) no admite descuentos ni recargos globales")
+        for i, ln in enumerate(self.detalle, start=1):
+            if not ln.tipo_doc_liquidado:
+                raise ValueError(f"Linea {i}: falta el tipo de documento que se liquida (tipo_doc_liquidado)")
+            if ln.monto is None:
+                raise ValueError(f"Linea {i}: falta el monto que se liquida")
+        r = self.receptor
+        if not (r.giro and r.direccion and r.comuna):
+            raise ValueError("La liquidacion factura exige giro, direccion y comuna del receptor")
 
 
 class Totales(_Base):

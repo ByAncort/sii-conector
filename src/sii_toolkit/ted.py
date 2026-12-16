@@ -146,7 +146,7 @@ def generar_ted(
     fecha_emision: str,          # AAAA-MM-DD
     rut_receptor: str,
     razon_social_receptor: str,
-    monto_total: int,
+    monto_total: int | str,        # con decimales en los documentos de exportación
     nombre_item_1: str,
     timestamp: str | None = None,  # AAAA-MM-DDTHH:MM:SS
 ) -> etree._Element:
@@ -167,7 +167,7 @@ def generar_ted(
     etree.SubElement(dd, ns + "FE").text = fecha_emision
     etree.SubElement(dd, ns + "RR").text = rut_receptor
     etree.SubElement(dd, ns + "RSR").text = _texto_ted(razon_social_receptor, 40)
-    etree.SubElement(dd, ns + "MNT").text = str(int(monto_total))
+    etree.SubElement(dd, ns + "MNT").text = str(monto_total)
     etree.SubElement(dd, ns + "IT1").text = _texto_ted(nombre_item_1, 40)
 
     # El CAF se copia TAL CUAL (sin namespace propio: al insertarlo bajo SiiDte hereda el default ns

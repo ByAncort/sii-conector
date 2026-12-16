@@ -16,8 +16,12 @@ Uso típico (ver ejemplos/):
     envio  = construir_envio_dte([dte_el], caratula, cert)
     xml    = serializar(envio)                          # bytes ISO-8859-1 listos para subir
 
-Sólo cubre los campos más usados; para casos especiales (exportación, liquidación, impuestos
-adicionales, transporte) agregue los tags respetando el ORDEN del XSD (ver notas del vault).
+Documentos con otra estructura (la raíz dentro de <DTE> no es <Documento>):
+
+  * Exportación (110, 111, 112): <Exportaciones>. Se emite en la moneda de la operación, con decimales
+    y sin IVA, e informa además el total en pesos. `doc["Moneda"]` trae {"TpoMoneda", "TpoCambio"}.
+  * Liquidación factura (43): <Liquidacion>. Cada línea dice qué documento liquida (TpoDocLiq), los
+    montos pueden ser negativos y `doc["Comisiones"]` trae lo que se descuenta del total.
 """
 from __future__ import annotations
 
@@ -56,13 +60,21 @@ ORDEN_RECEPTOR_BOLETA = ["RUTRecep", "CdgIntRecep", "RznSocRecep", "Contacto", "
                          "DirRecep", "CmnaRecep", "CiudadRecep", "DirPostal", "CmnaPostal", "CiudadPostal"]
 # Transporte (formato DTE 2.5): Chofer es un dict {"RUTChofer", "NombreChofer"} en ese orden.
 ORDEN_TRANSPORTE = ["Patente", "PatenteCarro", "RUTTrans", "Chofer", "DirDest", "CmnaDest", "CiudadDest",
-                    "FchSalida", "HraSalida", "FchLlegada"]
+                    "Aduana", "FchSalida", "HraSalida", "FchLlegada"]
+# Datos de la exportación, con los códigos de las tablas de Aduana.
+ORDEN_ADUANA = ["CodModVenta", "CodClauVenta", "TotClauVenta", "CodViaTransp", "NombreTransp", "RUTCiaTransp",
+                "NomCiaTransp", "IdAdicTransp", "Booking", "Operador", "CodPtoEmbarque", "IdAdicPtoEmb",
+                "CodPtoDesemb", "IdAdicPtoDesemb", "Tara", "CodUnidMedTara", "PesoBruto", "CodUnidPesoBruto",
+                "PesoNeto", "CodUnidPesoNeto", "TotItems", "TotBultos", "TipoBultos", "MntFlete", "MntSeguro",
+                "CodPaisRecep", "CodPaisDestin"]
 ORDEN_TOTALES = ["MntNeto", "MntExe", "MntBase", "MntMargenCom", "TasaIVA", "IVA", "IVAProp", "IVATerc",
                  "ImptoReten", "IVANoRet", "CredEC", "GrntDep", "Comisiones", "MntTotal", "MontoNF",
                  "MontoPeriodo", "SaldoAnterior", "VlrPagar"]
+ORDEN_TOTALES_EXPORTACION = ["TpoMoneda", "MntExe", "MntTotal"]
+ORDEN_OTRA_MONEDA = ["TpoMoneda", "TpoCambio", "MntExeOtrMnda", "MntTotOtrMnda"]
 ORDEN_TOTALES_BOLETA = ["MntNeto", "MntExe", "IVA", "MntTotal", "MontoNF", "TotalPeriodo", "SaldoAnterior",
                         "VlrPagar"]
-ORDEN_DETALLE = ["NroLinDet", "CdgItem", "IndExe", "Retenedor", "NmbItem", "DscItem", "QtyRef", "UnmdRef", "PrcRef",
+ORDEN_DETALLE = ["NroLinDet", "CdgItem", "TpoDocLiq", "IndExe", "Retenedor", "NmbItem", "DscItem", "QtyRef", "UnmdRef", "PrcRef",
                  "QtyItem", "Subcantidad", "FchElabor", "FchVencim", "UnmdItem", "PrcItem", "OtrMnda",
                  "DescuentoPct", "DescuentoMonto", "SubDscto", "RecargoPct", "RecargoMonto", "SubRecargo",
                  "CodImpAdic", "MontoItem"]
@@ -70,6 +82,7 @@ ORDEN_DETALLE_BOLETA = ["NroLinDet", "CdgItem", "IndExe", "ItemEspectaculo", "RU
                         "DscItem", "QtyItem", "UnmdItem", "PrcItem", "DescuentoPct", "DescuentoMonto",
                         "RecargoPct", "RecargoMonto", "MontoItem"]
 ORDEN_DSCRCG = ["NroLinDR", "TpoMov", "GlosaDR", "TpoValor", "ValorDR", "ValorDROtrMnda", "IndExeDR"]
+ORDEN_COMISION = ["NroLinCom", "TipoMovim", "Glosa", "TasaComision", "ValComNeto", "ValComExe", "ValComIVA"]
 ORDEN_REFERENCIA = ["NroLinRef", "TpoDocRef", "IndGlobal", "FolioRef", "RUTOtr", "FchRef", "CodRef", "RazonRef"]
 ORDEN_REFERENCIA_BOLETA = ["NroLinRef", "TpoDocRef", "FolioRef", "CodRef", "RazonRef", "CodVndor", "CodCaja"]
 
@@ -77,6 +90,11 @@ TIPOS_BOLETA = {39, 41}
 # Retención total del IVA (factura de compra 46, cambio de sujeto): CodImpAdic / TipoImp 15.
 CODIGO_IVA_RETENIDO_TOTAL = 15
 TIPOS_EXENTOS = {34, 41}
+TIPOS_EXPORTACION = {110, 111, 112}
+TIPO_LIQUIDACION = 43
+# Forma de pago de exportación "sin pago" (tabla de Aduana): el documento no mueve dinero.
+PAGO_EXPORTACION_SIN_PAGO = 21
+PESO_CHILENO = "PESO CL"
 
 
 # ------------------------------------------------------------------ helpers
@@ -97,8 +115,8 @@ def _emit_ordenado(parent: etree._Element, datos: dict, orden: list[str]) -> Non
         for v in vals:
             if isinstance(v, dict):
                 el = _sub(parent, tag)
-                for k, x in v.items():
-                    _sub(el, k, x)
+                # El orden de los hijos lo trae el dict; Aduana tiene el suyo porque es larga.
+                _emit_ordenado(el, v, ORDEN_ADUANA if tag == "Aduana" else list(v))
             else:
                 _sub(parent, tag, v)
     extra = set(datos) - set(orden)
@@ -108,6 +126,86 @@ def _emit_ordenado(parent: etree._Element, datos: dict, orden: list[str]) -> Non
 
 def _round(d: Decimal) -> int:
     return int(d.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _decimal(d: Decimal, decimales: int = 4) -> int | str:
+    """Monto en moneda extranjera: hasta `decimales`, sin ceros de más ni notación científica."""
+    d = d.quantize(Decimal(1).scaleb(-decimales), rounding=ROUND_HALF_UP)
+    return int(d) if d == d.to_integral_value() else f"{d:f}".rstrip("0")
+
+
+def raiz_de_tipo(tipo_dte: int) -> str:
+    """Nombre del elemento que va dentro de <DTE> según el tipo de documento."""
+    if tipo_dte in TIPOS_EXPORTACION:
+        return "Exportaciones"
+    return "Liquidacion" if tipo_dte == TIPO_LIQUIDACION else "Documento"
+
+
+def documento_de(dte: etree._Element) -> etree._Element | None:
+    """El <Documento>, <Exportaciones> o <Liquidacion> de un <DTE>."""
+    for raiz in ("Documento", "Exportaciones", "Liquidacion"):
+        el = dte.find(NS + raiz)
+        if el is not None:
+            return el
+    return None
+
+
+def calcular_totales_exportacion(detalle: list[dict], moneda: dict, forma_pago: int | None = None,
+                                 dsc_rcg_global: list[dict] | None = None) -> tuple[dict, dict | None]:
+    """Totales de un documento de exportación: (en su moneda, en pesos).
+
+    Todo es exento. El total en pesos es obligatorio desde 2017 (formato DTE, cambios del 31/05/2017);
+    si la exportación es sin pago (muestras, forma de pago 21) va en cero, porque no hay venta.
+    """
+    items = sum((Decimal(str(it["MontoItem"])) for it in detalle), Decimal(0))
+    total = items
+    for dr in dsc_rcg_global or []:
+        valor = Decimal(str(dr["ValorDR"]))
+        delta = items * valor / 100 if dr["TpoValor"] == "%" else valor
+        total += -delta if dr["TpoMov"] == "D" else delta
+    total = total.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    if total < 0:
+        raise ValueError("El total de un documento de exportación no puede ser negativo.")
+    totales = {"TpoMoneda": moneda["TpoMoneda"], "MntExe": _decimal(total), "MntTotal": _decimal(total)}
+    if moneda["TpoMoneda"] == PESO_CHILENO:
+        return totales, None
+    cambio = Decimal(str(moneda["TpoCambio"]))
+    pesos = 0 if forma_pago == PAGO_EXPORTACION_SIN_PAGO else _round(total * cambio)
+    return totales, {"TpoMoneda": PESO_CHILENO, "TpoCambio": _decimal(cambio),
+                     "MntExeOtrMnda": pesos, "MntTotOtrMnda": pesos}
+
+
+def _completar_comisiones(comisiones: list[dict], tasa_iva: Decimal = TASA_IVA) -> list[dict]:
+    out = []
+    for i, c in enumerate(comisiones, start=1):
+        d = dict(c)
+        d.setdefault("NroLinCom", i)
+        d.setdefault("TipoMovim", "C")
+        d.setdefault("ValComNeto", 0)
+        d.setdefault("ValComExe", 0)
+        d.setdefault("ValComIVA", _round(Decimal(d["ValComNeto"]) * tasa_iva / 100))
+        out.append(d)
+    return out
+
+
+def calcular_totales_liquidacion(detalle: list[dict], comisiones: list[dict],
+                                 tasa_iva: Decimal = TASA_IVA) -> dict:
+    """Totales de una liquidación factura: lo vendido por cuenta del mandante menos las comisiones.
+
+    Cualquier monto puede ser negativo (notas de crédito o liquidaciones anteriores que se descuentan).
+    `comisiones` ya trae el IVA de cada línea (ver _completar_comisiones).
+    """
+    neto = sum(int(it["MontoItem"]) for it in detalle if str(it.get("IndExe", "")) != "1")
+    exento = sum(int(it["MontoItem"]) for it in detalle if str(it.get("IndExe", "")) == "1")
+    iva = _round(Decimal(neto) * tasa_iva / 100)
+    tot: dict[str, Any] = {"MntNeto": neto, "MntExe": exento, "TasaIVA": str(tasa_iva), "IVA": iva}
+    total = neto + exento + iva
+    if comisiones:
+        sumas = {k: sum(int(c[k]) for c in comisiones) for k in ("ValComNeto", "ValComExe", "ValComIVA")}
+        tot["Comisiones"] = sumas
+        total -= sum(sumas.values())
+    tot["MntTotal"] = total
+    return tot
 
 
 def calcular_totales(detalle: list[dict], tipo_dte: int, tasa_iva: Decimal = TASA_IVA,
@@ -179,6 +277,33 @@ def _iva_retenido(detalle: list[dict], tasa_iva: Decimal, tot: dict) -> int:
     return _round(base * tasa_iva / 100)
 
 
+def _completar_detalle_exportacion(detalle: list[dict]) -> list[dict]:
+    """Detalle en moneda extranjera: todo exento y con decimales.
+
+    El esquema solo admite DescuentoMonto y RecargoMonto enteros. Cuando el monto tiene decimales va
+    únicamente el porcentaje, y el MontoItem ya lo trae aplicado.
+    """
+    out = []
+    for i, it in enumerate(detalle, start=1):
+        d = dict(it)
+        d.setdefault("NroLinDet", i)
+        d["IndExe"] = 1
+        if "PrcItem" in d:
+            bruto = Decimal(str(d.get("QtyItem", 1))) * Decimal(str(d["PrcItem"]))
+            monto = bruto
+            for pct, campo, signo in (("DescuentoPct", "DescuentoMonto", -1), ("RecargoPct", "RecargoMonto", 1)):
+                valor = Decimal(str(d.get(campo) or 0))
+                if d.get(pct) and not valor:
+                    valor = bruto * Decimal(str(d[pct])) / 100
+                    if valor == valor.to_integral_value():
+                        d[campo] = int(valor)
+                monto += signo * valor
+            d.setdefault("MontoItem", monto)
+        d["MontoItem"] = _decimal(Decimal(str(d["MontoItem"])))
+        out.append(d)
+    return out
+
+
 def _completar_detalle(detalle: list[dict]) -> list[dict]:
     out = []
     for i, it in enumerate(detalle, start=1):
@@ -211,16 +336,17 @@ def _completar_detalle(detalle: list[dict]) -> list[dict]:
 
 # ------------------------------------------------------------- documento
 def construir_documento(doc: dict) -> tuple[etree._Element, dict, list[dict]]:
-    """Construye <Documento ID="F{folio}T{tipo}"> SIN timbre ni firma.
+    """Construye <Documento ID="F{folio}T{tipo}"> (o <Exportaciones>, <Liquidacion>) SIN timbre ni firma.
 
     Devuelve (documento, totales, detalle) para que construir_dte agregue TED y TmstFirma.
     """
     tipo = int(doc["TipoDTE"])
     folio = int(doc["Folio"])
     es_boleta = tipo in TIPOS_BOLETA
+    es_exportacion = tipo in TIPOS_EXPORTACION
     doc_id = f"F{folio}T{tipo}"
 
-    documento = etree.Element(NS + "Documento", ID=doc_id)
+    documento = etree.Element(NS + raiz_de_tipo(tipo), ID=doc_id)
     enc = _sub(documento, "Encabezado")
 
     # IdDoc
@@ -254,11 +380,24 @@ def construir_documento(doc: dict) -> tuple[etree._Element, dict, list[dict]]:
         _emit_ordenado(_sub(enc, "Transporte"), doc["Transporte"], ORDEN_TRANSPORTE)
 
     # Totales
-    detalle = _completar_detalle(doc["Detalle"])
-    totales = doc.get("Totales") or calcular_totales(detalle, tipo, dsc_rcg_global=doc.get("DscRcgGlobal"))
-    if es_boleta:
-        totales = {k: v for k, v in totales.items() if k in ORDEN_TOTALES_BOLETA}
-    _emit_ordenado(_sub(enc, "Totales"), totales, ORDEN_TOTALES_BOLETA if es_boleta else ORDEN_TOTALES)
+    comisiones: list[dict] = []
+    if es_exportacion:
+        detalle = _completar_detalle_exportacion(doc["Detalle"])
+        totales, en_pesos = calcular_totales_exportacion(detalle, doc["Moneda"], doc.get("FmaPagExp"),
+                                                         doc.get("DscRcgGlobal"))
+        _emit_ordenado(_sub(enc, "Totales"), totales, ORDEN_TOTALES_EXPORTACION)
+        if en_pesos:
+            _emit_ordenado(_sub(enc, "OtraMoneda"), en_pesos, ORDEN_OTRA_MONEDA)
+    else:
+        detalle = _completar_detalle(doc["Detalle"])
+        if tipo == TIPO_LIQUIDACION:
+            comisiones = _completar_comisiones(doc.get("Comisiones") or [])
+            totales = calcular_totales_liquidacion(detalle, comisiones)
+        else:
+            totales = doc.get("Totales") or calcular_totales(detalle, tipo, dsc_rcg_global=doc.get("DscRcgGlobal"))
+        if es_boleta:
+            totales = {k: v for k, v in totales.items() if k in ORDEN_TOTALES_BOLETA}
+        _emit_ordenado(_sub(enc, "Totales"), totales, ORDEN_TOTALES_BOLETA if es_boleta else ORDEN_TOTALES)
 
     # Detalle
     for it in detalle:
@@ -275,6 +414,10 @@ def construir_documento(doc: dict) -> tuple[etree._Element, dict, list[dict]]:
         r = dict(ref)
         r.setdefault("NroLinRef", i)
         _emit_ordenado(_sub(documento, "Referencia"), r, ORDEN_REFERENCIA_BOLETA if es_boleta else ORDEN_REFERENCIA)
+
+    # Comisiones y otros cargos (liquidación factura)
+    for c in comisiones:
+        _emit_ordenado(_sub(documento, "Comisiones"), c, ORDEN_COMISION)
 
     return documento, totales, detalle
 
@@ -302,7 +445,7 @@ def construir_dte(doc: dict, caf: CAF, cert: Certificado, timestamp: str | None 
         fecha_emision=doc["FchEmis"],
         rut_receptor=doc["Receptor"]["RUTRecep"],
         razon_social_receptor=doc["Receptor"].get("RznSocRecep", ""),
-        monto_total=int(totales["MntTotal"]),
+        monto_total=totales["MntTotal"],
         nombre_item_1=detalle[0]["NmbItem"],
         timestamp=ts,
     )
@@ -326,7 +469,7 @@ def refirmar_dte(xml: bytes, cert: Certificado, timestamp: str | None = None) ->
     dte = aislar_dte(xml)
     for firma in dte.findall("{http://www.w3.org/2000/09/xmldsig#}Signature"):
         dte.remove(firma)
-    documento = dte.find(NS + "Documento")
+    documento = documento_de(dte)
     documento.find(NS + "TmstFirma").text = timestamp or datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     firmar_por_id(parent=dte, referenced=documento, ref_id=documento.get("ID"), cert=cert)
     return dte

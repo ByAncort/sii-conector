@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 
 from lxml import etree
 from sqlalchemy import select
@@ -23,9 +24,12 @@ from sii_toolkit.certificado import Certificado
 from sii_toolkit.config import SIIDTE_NS
 from sii_toolkit.dte import (
     CODIGO_IVA_RETENIDO_TOTAL,
+    TIPO_LIQUIDACION,
     TIPOS_BOLETA,
+    TIPOS_EXPORTACION,
     construir_dte,
     construir_envio_boleta,
+    documento_de,
     refirmar_dte,
     serializar,
 )
@@ -110,6 +114,9 @@ def _receptor_sii(datos: EmitirDteIn) -> dict:
     d: dict = {"RUTRecep": r.rut, "RznSocRecep": r.razon_social}
     if r.codigo_interno:
         d["CdgIntRecep"] = r.codigo_interno
+    x = datos.exportacion
+    if x and (x.id_receptor or x.nacionalidad):
+        d["Extranjero"] = _sin_vacios({"NumId": x.id_receptor, "Nacionalidad": x.nacionalidad})
     if r.giro:
         d["GiroRecep"] = r.giro
     if r.contacto:
@@ -118,7 +125,7 @@ def _receptor_sii(datos: EmitirDteIn) -> dict:
         d["CorreoRecep"] = r.correo
     if r.direccion:
         d["DirRecep"] = r.direccion
-    if r.comuna:
+    if r.comuna and not x:  # el receptor de una exportacion esta en el extranjero: no tiene comuna
         d["CmnaRecep"] = r.comuna
     if r.ciudad:
         d["CiudadRecep"] = r.ciudad
@@ -151,16 +158,50 @@ def _transporte_sii(datos: EmitirDteIn) -> dict:
     return d
 
 
+def _sin_vacios(d: dict) -> dict:
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def _aduana_sii(datos: EmitirDteIn) -> dict:
+    a = datos.exportacion.aduana if datos.exportacion else None
+    if a is None:
+        return {}
+    return _sin_vacios({
+        "CodModVenta": a.modalidad_venta, "CodClauVenta": a.clausula_venta, "TotClauVenta": _monto(a.total_clausula),
+        "CodViaTransp": a.via_transporte, "NombreTransp": a.nombre_transporte, "RUTCiaTransp": a.rut_transportadora,
+        "NomCiaTransp": a.nombre_transportadora, "Booking": a.booking, "CodPtoEmbarque": a.puerto_embarque,
+        "CodPtoDesemb": a.puerto_desembarque, "Tara": a.tara, "CodUnidMedTara": a.unidad_tara,
+        "PesoBruto": _monto(a.peso_bruto), "CodUnidPesoBruto": a.unidad_peso_bruto,
+        "PesoNeto": _monto(a.peso_neto), "CodUnidPesoNeto": a.unidad_peso_neto,
+        "TotItems": a.total_items, "TotBultos": a.total_bultos,
+        "TipoBultos": [_sin_vacios({"CodTpoBultos": b.tipo, "CantBultos": b.cantidad, "Marcas": b.marcas,
+                                    "IdContainer": b.contenedor, "Sello": b.sello, "EmisorSello": b.emisor_sello})
+                       for b in a.bultos] or None,
+        "MntFlete": _monto(a.flete), "MntSeguro": _monto(a.seguro),
+        "CodPaisRecep": a.pais_receptor, "CodPaisDestin": a.pais_destino,
+    })
+
+
 def _detalle_sii(datos: EmitirDteIn) -> list[dict]:
     out: list[dict] = []
     for ln in datos.detalle:
         d: dict = {"NmbItem": ln.nombre}
         if ln.codigo:
             d["CdgItem"] = {"TpoCodigo": "INT1", "VlrCodigo": ln.codigo}
+        if ln.tipo_doc_liquidado:
+            d["TpoDocLiq"] = ln.tipo_doc_liquidado
         if ln.exento:
             d["IndExe"] = 1
         if ln.descripcion:
             d["DscItem"] = ln.descripcion
+        if datos.tipo_dte == TIPO_LIQUIDACION:
+            # La linea es el total de uno o varios documentos: lleva cantidad y monto, no precio.
+            d["QtyItem"] = _numero(ln.cantidad)
+            if ln.unidad:
+                d["UnmdItem"] = ln.unidad
+            d["MontoItem"] = int(ln.monto)
+            out.append(d)
+            continue
         if not ln.precio:
             # Linea sin valor (nota que corrige texto, CodRef 2): el XSD exige PrcItem > 0, asi que
             # va solo con el nombre y MontoItem 0, que es como el SII pide declararla. Una guia sin
@@ -180,15 +221,23 @@ def _detalle_sii(datos: EmitirDteIn) -> list[dict]:
             d["DescuentoPct"] = _numero(ln.descuento_pct)
         if ln.descuento_monto:
             d["DescuentoMonto"] = ln.descuento_monto
+        if ln.recargo_pct:
+            d["RecargoPct"] = _numero(ln.recargo_pct)
         if ln.recargo_monto:
             d["RecargoMonto"] = ln.recargo_monto
         if datos.retencion_iva == "total" and not ln.exento:
             # Factura de compra: el comprador retiene el IVA de la linea (codigo 15).
             d["CodImpAdic"] = CODIGO_IVA_RETENIDO_TOTAL
         if ln.monto is not None:
-            d["MontoItem"] = ln.monto
+            d["MontoItem"] = _monto(ln.monto)
         out.append(d)
     return out
+
+
+def _monto(v: Decimal | None) -> str | int | None:
+    if v is None:
+        return None
+    return int(v) if v == v.to_integral_value() else f"{v.normalize():f}"
 
 
 def _numero(v: float) -> str | int:
@@ -254,12 +303,29 @@ def documento_sii(datos: EmitirDteIn, emp: Empresa, folio: int, fecha_emision: d
         transporte = _transporte_sii(datos)
         if transporte:
             doc["Transporte"] = transporte
+    x = datos.exportacion
+    if x:
+        doc["Moneda"] = {"TpoMoneda": x.moneda, "TpoCambio": x.tipo_cambio}
+        if x.forma_pago is not None:
+            doc["FmaPagExp"] = x.forma_pago
+        if x.indicador_servicio is not None:
+            doc["IndServicio"] = x.indicador_servicio
+        aduana = _aduana_sii(datos)
+        if aduana:
+            doc.setdefault("Transporte", {})["Aduana"] = aduana
+    if datos.comisiones:
+        doc["Comisiones"] = [
+            _sin_vacios({"TipoMovim": c.tipo, "Glosa": c.glosa,
+                         "TasaComision": _numero(c.tasa) if c.tasa else None,
+                         "ValComNeto": c.neto, "ValComExe": c.exento, "ValComIVA": c.iva})
+            for c in datos.comisiones
+        ]
     if datos.referencias:
         doc["Referencia"] = _referencias_sii(datos, fecha_emision)
     if datos.descuentos_globales:
         doc["DscRcgGlobal"] = _descuentos_sii(datos)
     if not es_boleta:
-        if datos.forma_pago is not None:
+        if datos.forma_pago is not None and not x:  # en exportacion va FmaPagExp
             doc["FmaPago"] = datos.forma_pago
         if datos.fecha_vencimiento:
             doc["FchVenc"] = datos.fecha_vencimiento.isoformat()
@@ -295,13 +361,17 @@ def emitir(session: Session, datos: EmitirDteIn, cliente_id: str) -> Dte:
     cert = certificado_de(emp)
 
     doc = documento_sii(datos, emp, folio_row.folio, fecha_emision)
-    dte_el = construir_dte(doc, caf, cert)
+    try:
+        dte_el = construir_dte(doc, caf, cert)
+    except ValueError as exc:
+        raise SolicitudInvalida(f"No se pudo armar el documento: {exc}") from exc
     xml = serializar(dte_el)
 
     _verificar_localmente(dte_el, xml, emp, cert)
 
-    totales = dte_el.find(f"{NS}Documento/{NS}Encabezado/{NS}Totales")
-    ted_el = dte_el.find(f"{NS}Documento/{NS}TED")
+    documento = documento_de(dte_el)
+    totales = documento.find(f"{NS}Encabezado/{NS}Totales")
+    ted_el = documento.find(f"{NS}TED")
     firma = dte_el.findtext(".//{http://www.w3.org/2000/09/xmldsig#}SignatureValue") or ""
 
     es_boleta = datos.tipo_dte in TIPOS_BOLETA
@@ -314,10 +384,7 @@ def emitir(session: Session, datos: EmitirDteIn, cliente_id: str) -> Dte:
         fecha_emision=fecha_emision,
         rut_receptor=datos.receptor.rut,
         razon_social_receptor=datos.receptor.razon_social,
-        mnt_neto=_texto(totales, "MntNeto"),
-        mnt_exe=_texto(totales, "MntExe"),
-        iva=_texto(totales, "IVA"),
-        mnt_total=_texto(totales, "MntTotal"),
+        **_montos(datos, documento, totales),
         xml=xml,
         hash_documento=sha256_hex(xml),
         ted=etree.tostring(ted_el, encoding="unicode") if ted_el is not None else "",
@@ -336,6 +403,29 @@ def emitir(session: Session, datos: EmitirDteIn, cliente_id: str) -> Dte:
     return fila
 
 
+def _montos(datos: EmitirDteIn, documento: etree._Element, totales: etree._Element) -> dict[str, int]:
+    """Montos en pesos que se guardan del documento.
+
+    Una exportacion se guarda por su total en pesos, que es como va en los libros; el monto en la
+    moneda de la operacion queda en el XML.
+    """
+    if datos.tipo_dte in TIPOS_EXPORTACION:
+        en_pesos = documento.find(f"{NS}Encabezado/{NS}OtraMoneda")
+        if en_pesos is not None:
+            return {"mnt_exe": _texto(en_pesos, "MntExeOtrMnda"), "mnt_total": _texto(en_pesos, "MntTotOtrMnda")}
+        return {"mnt_exe": _pesos(totales, "MntExe"), "mnt_total": _pesos(totales, "MntTotal")}
+    return {
+        "mnt_neto": _texto(totales, "MntNeto"),
+        "mnt_exe": _texto(totales, "MntExe"),
+        "iva": _texto(totales, "IVA"),
+        "mnt_total": _texto(totales, "MntTotal"),
+    }
+
+
+def _pesos(el: etree._Element, tag: str) -> int:
+    return int(Decimal(el.findtext(NS + tag) or 0).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
 def _verificar_localmente(dte_el: etree._Element, xml: bytes, emp: Empresa, cert: Certificado) -> None:
     """Gate previo: firma, timbre y XSD. Un DTE que no pasa aqui no llega nunca al SII.
 
@@ -348,7 +438,7 @@ def _verificar_localmente(dte_el: etree._Element, xml: bytes, emp: Empresa, cert
         raise ErrorValidacionSii("El XML del DTE no cumple las reglas de formato del SII", problemas)
 
     sig = dte_el.find("{http://www.w3.org/2000/09/xmldsig#}Signature")
-    documento = dte_el.find(f"{NS}Documento")
+    documento = documento_de(dte_el)
     ok, msg = verificar(sig, documento)
     if not ok:
         raise ErrorValidacionSii(f"La firma del DTE no valida localmente: {msg}")
